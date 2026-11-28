@@ -24,7 +24,7 @@
 
 export const CONFIG = {
   // OAuth 2.0 Client-ID aus der Google Cloud Console
-  CLIENT_ID: 'DEINE_GOOGLE_CLIENT_ID.apps.googleusercontent.com',
+  CLIENT_ID: '46297135810-bou1qocvbgnp23e1g2b0anfbpt8b4asn.apps.googleusercontent.com',
 
   // Optionaler API-Key (für den reinen OAuth-Token-Flow nicht zwingend erforderlich)
   API_KEY: 'DEIN_GOOGLE_API_KEY',
