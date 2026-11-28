@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#f59e0b">
+  <meta name="description" content="QuickTask — Schlanke Kurznotizen & Aufgaben mit intelligenter Termin- und Wiederholungserkennung.">
+  <title>QuickTask</title>
+
+  <link rel="manifest" href="./manifest.json">
+  <link rel="icon" href="./icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="./icons/icon-192.png">
+  <link rel="stylesheet" href="./css/style.css">
+
+  <!-- Google Identity Services (lädt nicht-blockierend; App läuft auch offline vollständig lokal) -->
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+  <script type="module" src="./js/app.js"></script>
+</head>
+<body>
+  <div class="app-shell">
+    <div class="sticky-accent-bar" aria-hidden="true"></div>
+
+    <header class="app-header">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="18" height="18">
+            <path d="M5 4h14a2 2 0 0 1 2 2v10l-5 5H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z" fill="currentColor" opacity="0.2"/>
+            <path d="M8.5 12.5l2.5 2.5 4.8-5.2" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </span>
+        <h1 class="brand-title">QuickTask</h1>
+      </div>
+
+      <div class="header-actions">
+        <button
+          type="button"
+          id="google-status-btn"
+          class="status-pill"
+          title="Synchronisationsstatus"
+        >
+          <span id="google-status-dot" class="status-dot" data-status="local" aria-hidden="true"></span>
+          <span id="google-status-label">Lokal</span>
+        </button>
+
+        <button
+          type="button"
+          id="theme-toggle"
+          class="icon-btn"
+          aria-label="Design umschalten"
+          title="Hell/Dunkel umschalten"
+        >
+          <svg class="icon-sun" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+            <circle cx="12" cy="12" r="4.5" fill="none" stroke="currentColor" stroke-width="1.8"/>
+            <path d="M12 2.5v2M12 19.5v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2.5 12h2M19.5 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+          </svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+            <path d="M20.2 14.4A8.5 8.5 0 0 1 9.6 3.8a8.5 8.5 0 1 0 10.6 10.6z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <main class="app-main">
+      <section class="composer" aria-label="Schnelleingabe">
+        <form id="quick-add-form" class="quick-form" autocomplete="off">
+          <input
+            type="text"
+            id="quick-input"
+            class="quick-input"
+            placeholder="Notiz oder Aufgabe… z. B. Arzt morgen 10:30 !jährlich"
+            aria-label="Neue Notiz oder Aufgabe eingeben"
+            autofocus
+          >
+          <button type="submit" class="add-btn" aria-label="Eintrag hinzufügen" title="Hinzufügen (Enter)">
+            <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
+              <path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+            </svg>
+          </button>
+        </form>
+
+        <div id="parser-preview" class="parser-preview" aria-live="polite" hidden></div>
+      </section>
+
+      <section class="notes-area" aria-label="Aufgaben und Kurznotizen">
+        <ul id="active-list" class="task-list"></ul>
+
+        <div id="empty-state" class="empty-state" hidden>
+          <p class="empty-title">Alles erledigt oder noch leer.</p>
+          <p class="empty-hints">
+            Einfach losschreiben — z. B. <code>Milch kaufen</code> oder
+            <code>Steuer fr 14:00 !monatlich</code>
+          </p>
+        </div>
+
+        <div id="completed-section" class="completed-section" hidden>
+          <div class="completed-header">
+            <button
+              type="button"
+              id="completed-toggle"
+              class="completed-toggle"
+              aria-expanded="false"
+              aria-controls="completed-list"
+            >
+              <svg class="chevron" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+                <path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              <span>Erledigt (<span id="completed-count">0</span>)</span>
+            </button>
+
+            <button type="button" id="clear-completed-btn" class="text-btn">
+              Leeren
+            </button>
+          </div>
+
+          <ul id="completed-list" class="task-list task-list--completed" hidden></ul>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Optionaler Hinweis-Dialog, wenn noch keine Google Client-ID hinterlegt wurde -->
+  <dialog id="setup-dialog" class="setup-dialog" aria-labelledby="setup-dialog-title">
+    <div class="dialog-content">
+      <div class="dialog-header">
+        <h2 id="setup-dialog-title">Google-Sync optional einrichten</h2>
+        <button type="button" id="close-dialog-btn" class="icon-btn" aria-label="Schließen">
+          <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+            <path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+      <p>
+        QuickTask speichert alle Einträge automatisch lokal im Browser. Um zusätzlich
+        über <strong>Google Drive</strong> (<code>quicktask_data.json</code>) und
+        <strong>Google Calendar</strong> zu synchronisieren:
+      </p>
+      <ol class="setup-steps">
+        <li>In der Google Cloud Console <strong>Drive API</strong> und <strong>Calendar API</strong> aktivieren.</li>
+        <li>Eine OAuth-2.0-Client-ID (Typ: <em>Webanwendung</em>) erstellen und deine App-URL als autorisierten JavaScript-Ursprung eintragen.</li>
+        <li>Die Client-ID in <code>js/config.js</code> bei <code>CLIENT_ID</code> eintragen.</li>
+      </ol>
+      <p class="dialog-note">
+        Danach kannst du hier über den Button oben rechts jederzeit verbinden.
+      </p>
+    </div>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>
