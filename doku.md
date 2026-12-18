@@ -122,6 +122,25 @@ Jeder Eintrag wird als JSON-Objekt mit folgenden Feldern verwaltet:
 - Externe Anfragen (z. B. Google-APIs und Auth-Endpunkte) werden nicht gecacht.
 - Über `manifest.json` (`display: "standalone"`) lässt sich QuickTask unter Windows (Chrome/Edge) und Android wie eine native App installieren.
 
+#### QuickTask als Web-App installieren
+
+Die Installation muss über die veröffentlichte Website mit einer **HTTPS-Adresse** erfolgen. `file://`-Adressen und lokale Entwicklungsserver eignen sich nicht für die Installation auf anderen Geräten.
+
+**Desktop (Chrome oder Edge)**
+
+1. QuickTask in einem normalen Browserfenster über die HTTPS-Adresse öffnen.
+2. In **Chrome** das Installationssymbol rechts in der Adressleiste anklicken oder im Menü **⋮ → Übertragen, speichern und teilen → Seite als App installieren** auswählen.
+3. In **Microsoft Edge** das Installationssymbol in der Adressleiste anklicken oder **… → Apps → Diese Website als App installieren** wählen.
+4. Die Installation bestätigen. QuickTask lässt sich anschließend über das Startmenü bzw. den App-Launcher öffnen.
+
+**Android (Chrome)**
+
+1. Die **Chrome-App** auf dem Smartphone öffnen und die HTTPS-Adresse von QuickTask aufrufen.
+2. Im Chrome-Menü **⋮** die Option **„App installieren“** oder **„Zum Startbildschirm hinzufügen“** auswählen. Die Bezeichnung hängt von der Chrome-Version ab.
+3. Bestätigen. Das QuickTask-Symbol erscheint auf dem Startbildschirm oder in der App-Übersicht.
+
+Wenn auf Android keine Browserleiste und kein Chrome-Menü sichtbar ist, wurde QuickTask möglicherweise bereits als installierte App geöffnet. Prüfe die App-Übersicht oder starte Chrome direkt und gib dort die Website-Adresse ein. Für die Gerätesynchronisierung muss QuickTask online geöffnet und der Sync-Status auf dem jeweiligen Gerät verbunden sein; bei einem anderen Browser muss die Verbindung dort gegebenenfalls separat eingerichtet werden.
+
 ---
 
 ### 2.5 Optionale Google-Synchronisation (`js/storage.js`, `js/calendar.js`, `js/config.js`)
