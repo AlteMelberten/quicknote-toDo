@@ -211,7 +211,7 @@ export async function disconnectWorkerAccount() {
   notifyStatus(isSyncConfigured() ? 'local' : 'unconfigured', 'Gerät getrennt — Lokal aktiv');
 }
 
-export async function syncWithWorker({ silent = false } = {}) {
+export async function syncWithWorker({ silent = false, upload = true } = {}) {
   const token = loadDeviceToken();
   if (!token || !isSyncConfigured()) return null;
 
@@ -235,18 +235,22 @@ export async function syncWithWorker({ silent = false } = {}) {
       const localTombs = loadTombstones();
       const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Berlin';
 
-      const res = await fetch(`${CONFIG.WORKER_URL}/api/sync`, {
-        method: 'POST',
+      const requestOptions = {
+        method: upload ? 'POST' : 'GET',
         headers: {
           Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
+          ...(upload ? { 'Content-Type': 'application/json' } : {})
+        }
+      };
+      if (upload) {
+        requestOptions.body = JSON.stringify({
           items: localItems,
           tombstones: localTombs,
           timeZone
-        })
-      });
+        });
+      }
+
+      const res = await fetch(`${CONFIG.WORKER_URL}/api/sync`, requestOptions);
 
       if (res.status === 401) {
         saveDeviceToken(null);
@@ -278,7 +282,7 @@ export async function syncWithWorker({ silent = false } = {}) {
           'google_expired',
           'Cloudflare-Sync aktiv, aber Google-Kalender-Token abgelaufen — bitte neu verbinden'
         );
-      } else {
+      } else if (upload) {
         notifyStatus('connected', 'Automatisch synchronisiert (Cloudflare & Kalender)');
       }
 
@@ -321,7 +325,7 @@ function bindSyncLifecycleEvents() {
   const maybeForegroundSync = () => {
     if (!isWorkerConnected() || !navigator.onLine) return;
     if (Date.now() - lastSyncSuccessAt > 4000) {
-      syncWithWorker({ silent: true });
+      syncWithWorker({ silent: true, upload: false });
     }
   };
 
@@ -348,7 +352,7 @@ function bindSyncLifecycleEvents() {
   clearInterval(pollTimer);
   pollTimer = setInterval(() => {
     if (document.visibilityState === 'visible' && navigator.onLine && isWorkerConnected()) {
-      syncWithWorker({ silent: true });
+      syncWithWorker({ silent: true, upload: false });
     }
   }, CONFIG.SYNC_INTERVAL_MS || 30000);
 }

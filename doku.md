@@ -135,6 +135,10 @@ QuickTask funktioniert vollständig ohne Google-Konto. Ist in `js/config.js` ein
   - `https://www.googleapis.com/auth/calendar.events`
 - Die Status-Anzeige im Header zeigt jederzeit den aktuellen Zustand (`Lokal`, `Lokal · Verbinden`, `Verbinde…`, `Google aktiv`, `Sync…`, `Offline · Lokal`, `Lokal (Sync-Fehler)`). Ein erneuter Klick im verbundenen Zustand trennt die Sitzung und widerruft das Access-Token.
 
+#### Cloudflare-Worker-Sync
+
+Regelmäßige Hintergrund- und Fokus-Aktualisierungen verwenden einen schreibgeschützten `GET /api/sync`. Änderungen und manuell ausgelöste Uploads verwenden weiterhin `POST /api/sync`. Dadurch schreibt ein Gerät beim bloßen Abruf keine möglicherweise veraltete KV-Kopie zurück.
+
 #### Google Drive Sync (`js/storage.js`)
 - Speichert und lädt die Datei `quicktask_data.json` im geschützten `appDataFolder` von Google Drive (nicht im regulären Drive-Verzeichnis sichtbar).
 - Änderungen werden mit `600 ms` Debouncing automatisch hochgeladen (`scheduleDriveSync`).

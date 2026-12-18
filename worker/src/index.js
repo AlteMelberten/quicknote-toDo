@@ -614,6 +614,24 @@ async function handleSync(request, env) {
     return jsonResponse({ error: 'Nicht angemeldet' }, 401, request, env);
   }
 
+  const remoteData = (await env.QUICKTASK_KV.get(KV_KEYS.TASKS_DATA, { type: 'json' })) || {
+    items: [],
+    tombstones: {}
+  };
+
+  if (request.method === 'GET') {
+    return jsonResponse(
+      {
+        updatedAt: remoteData.updatedAt || null,
+        items: remoteData.items || [],
+        tombstones: remoteData.tombstones || {}
+      },
+      200,
+      request,
+      env
+    );
+  }
+
   let body;
   try {
     body = await request.json();
@@ -624,11 +642,6 @@ async function handleSync(request, env) {
   const clientItems = Array.isArray(body?.items) ? body.items : [];
   const clientTombs = body?.tombstones && typeof body.tombstones === 'object' ? body.tombstones : {};
   const timeZone = typeof body?.timeZone === 'string' && body.timeZone ? body.timeZone : 'Europe/Berlin';
-
-  const remoteData = (await env.QUICKTASK_KV.get(KV_KEYS.TASKS_DATA, { type: 'json' })) || {
-    items: [],
-    tombstones: {}
-  };
 
   const merged = mergeCollections(
     remoteData.items || [],
@@ -707,7 +720,7 @@ export default {
         return await handleStatus(request, env);
       }
 
-      if (url.pathname === '/api/sync' && request.method === 'POST') {
+      if (url.pathname === '/api/sync' && (request.method === 'GET' || request.method === 'POST')) {
         return await handleSync(request, env);
       }
 
