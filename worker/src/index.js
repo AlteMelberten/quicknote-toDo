@@ -44,7 +44,7 @@ function isAllowedOrigin(origin, env) {
     const u = new URL(origin);
     if (
       (u.protocol === 'http:' || u.protocol === 'https:') &&
-      (u.hostname === 'localhost' || u.hostname === '127.0.0.1')
+      (u.hostname === 'localhost' || u.hostname === '127.0.0.1' || u.hostname === '[::1]')
     ) {
       return true;
     }
@@ -460,7 +460,15 @@ async function handleAuthLogin(request, env, url) {
   }
 
   if (!isAllowedOrigin(redirectOrigin, env)) {
-    return jsonResponse({ error: 'Redirect-Origin nicht erlaubt' }, 403, request, env);
+    return jsonResponse(
+      {
+        error: 'Redirect-Origin nicht erlaubt',
+        origin: redirectOrigin || null
+      },
+      403,
+      request,
+      env
+    );
   }
 
   const state = generateSecureToken(24);

@@ -4,7 +4,7 @@
  * und Android sofort startet und ohne Netzwerkverbindung vollständig funktioniert.
  */
 
-const CACHE_NAME = 'quicktask-shell-v2';
+const CACHE_NAME = 'quicktask-shell-v3';
 
 const APP_SHELL_ASSETS = [
   './',
@@ -51,20 +51,16 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Stale-While-Revalidate für lokale App-Shell-Dateien
+  // Network-First mit Cache-Fallback für lokale App-Shell-Dateien (sofortige Updates bei Online-Nutzung)
   event.respondWith(
-    caches.match(request).then((cachedResponse) => {
-      const fetchPromise = fetch(request)
-        .then((networkResponse) => {
-          if (networkResponse && networkResponse.status === 200) {
-            const copy = networkResponse.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
-          }
-          return networkResponse;
-        })
-        .catch(() => cachedResponse);
-
-      return cachedResponse || fetchPromise;
-    })
+    fetch(request)
+      .then((networkResponse) => {
+        if (networkResponse && networkResponse.status === 200) {
+          const copy = networkResponse.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+        }
+        return networkResponse;
+      })
+      .catch(() => caches.match(request))
   );
 });
