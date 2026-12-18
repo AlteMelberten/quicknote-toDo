@@ -7,6 +7,7 @@
  * Beispiele:
  * - "Zahnarzt anrufen morgen 10:30 !jährlich"
  * - "Standup fr 9 Uhr !wöchentlich"
+ * - "Angebot prüfen morgen #wartet:Max"
  * - "Steuererklärung 15.12.2026"
  * - "Milch kaufen" (reine Kurznotiz ohne Metadaten)
  */
@@ -98,6 +99,7 @@ function removeSpan(text, start, length) {
  *   dueTime: string|null,
  *   recurrence: string|null,
  *   recurrenceLabel: string|null,
+ *   waitingFor: string|null,
  *   dateSource: string|null
  * }}
  */
@@ -109,7 +111,25 @@ export function parseTaskInput(rawInput, now = new Date()) {
   let dueTime = null;
   let recurrence = null;
   let recurrenceLabel = null;
+  let waitingFor = null;
   let dateSource = null;
+
+  // 0. "Wartet auf"-Marker erkennen: #wartet(Text), #wartet:Wort oder #wartet
+  const waitPatterns = [
+    /(^|\s)[#!]wartet\(([^)\n]+)\)(?=\s|$|[.,;!?])/i,
+    /(^|\s)[#!]wartet:([^\s.,;!?]+)(?=\s|$|[.,;!?])/i,
+    /(^|\s)[#!]wartet(?=\s|$|[.,;!?])/i
+  ];
+  for (const pattern of waitPatterns) {
+    const match = working.match(pattern);
+    if (match) {
+      waitingFor = (match[2] || '').trim() || 'Rückmeldung';
+      const offset = match.index + match[1].length;
+      const tokenLen = match[0].length - match[1].length;
+      working = removeSpan(working, offset, tokenLen);
+      break;
+    }
+  }
 
   // 1. Wiederholung erkennen: !täglich, !wöchentlich, !monatlich, !jährlich
   const recRegex = /(^|\s)!(täglich|taeglich|wöchentlich|woechentlich|monatlich|jährlich|jaehrlich)(?=\s|$|[.,;])/i;
@@ -233,8 +253,27 @@ export function parseTaskInput(rawInput, now = new Date()) {
     dueTime,
     recurrence,
     recurrenceLabel,
+    waitingFor,
     dateSource
   };
+}
+
+/**
+ * Verschiebt ein Fälligkeitsdatum um N Tage.
+ * Liegt das bisherige Datum in der Vergangenheit (oder existiert noch keines),
+ * wird ab heute gerechnet.
+ *
+ * @param {string|null} currentISODate
+ * @param {number} days
+ * @param {Date} [now=new Date()]
+ * @returns {string}
+ */
+export function shiftDueDate(currentISODate, days, now = new Date()) {
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const base = currentISODate ? parseISODate(currentISODate) : new Date(today);
+  const target = base < today ? new Date(today) : new Date(base);
+  target.setDate(target.getDate() + days);
+  return toISODate(target);
 }
 
 /**

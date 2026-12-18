@@ -1,36 +1,39 @@
 /**
- * QuickTask — Offline-First Storage & Google Drive AppData Sync
+ * QuickTask — Offline-First Storage & Cloudflare Worker Auto-Sync
  *
  * Speichert alle Aufgaben und Kurznotizen sofort lokal in localStorage.
- * Ist eine Google Client-ID hinterlegt und der Nutzer verbunden, erfolgt zusätzlich
- * die Authentifizierung über Google Identity Services (GIS) sowie ein automatischer
- * Abgleich der Datei `quicktask_data.json` im geschützten `appDataFolder` von Google Drive.
+ * Ist ein Gerät einmal über den Cloudflare Worker verbunden, bleibt das
+ * Geräte-Token persistent gespeichert und synchronisiert beim Start, bei
+ * Änderungen, beim Zurückkehren in die App sowie periodisch im Hintergrund
+ * automatisch mit Cloudflare KV und Google Calendar.
  */
 
-import { CONFIG, isGoogleConfigured } from './config.js';
+import { CONFIG, isSyncConfigured } from './config.js';
 
 const STORAGE_KEYS = {
   ITEMS: 'quicktask_items_v1',
   TOMBSTONES: 'quicktask_deleted_v1',
   THEME: 'quicktask_theme_v1',
-  SHOW_COMPLETED: 'quicktask_show_completed_v1'
+  SHOW_COMPLETED: 'quicktask_show_completed_v1',
+  DEVICE_TOKEN: 'quicktask_worker_token_v1',
+  ACCOUNT_EMAIL: 'quicktask_worker_email_v1'
 };
 
-const DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3';
-const DRIVE_UPLOAD_BASE = 'https://www.googleapis.com/upload/drive/v3';
+const TOMBSTONE_RETENTION_MS = 30 * 86400000;
 
-let tokenClient = null;
-let accessToken = null;
-let tokenExpiresAt = 0;
-let driveFileId = null;
-let syncTimer = null;
 let statusListener = null;
 let syncCompleteListener = null;
+let syncTimer = null;
+let pollTimer = null;
+let inFlightSync = null;
+let pendingResync = false;
+let lastSyncSuccessAt = 0;
+let listenersBound = false;
 
-/**
- * Lädt gespeicherte Einträge sicher aus localStorage.
- * @returns {Array<object>}
- */
+/* ============================================================================
+   Lokale Persistenz (localStorage)
+   ========================================================================== */
+
 export function loadLocalItems() {
   try {
     const raw = localStorage.getItem(STORAGE_KEYS.ITEMS);
@@ -41,18 +44,10 @@ export function loadLocalItems() {
   }
 }
 
-/**
- * Speichert Einträge lokal in localStorage.
- * @param {Array<object>} items
- */
 export function saveLocalItems(items) {
   localStorage.setItem(STORAGE_KEYS.ITEMS, JSON.stringify(items));
 }
 
-/**
- * Lädt IDs gelöschter Einträge (für sauberen Abgleich beim Drive-Sync).
- * @returns {Record<string, string>} Map von id -> ISO-Löschzeitpunkt
- */
 export function loadTombstones() {
   try {
     const raw = localStorage.getItem(STORAGE_KEYS.TOMBSTONES);
@@ -63,14 +58,10 @@ export function loadTombstones() {
   }
 }
 
-/**
- * Speichert Löschmarkierungen lokal und bereinigt Einträge älter als 30 Tage.
- * @param {Record<string, string>} tombstones
- */
 export function saveTombstones(tombstones) {
-  const cutoff = Date.now() - 30 * 86400000;
+  const cutoff = Date.now() - TOMBSTONE_RETENTION_MS;
   const pruned = {};
-  for (const [id, ts] of Object.entries(tombstones)) {
+  for (const [id, ts] of Object.entries(tombstones || {})) {
     if (Date.parse(ts) > cutoff) {
       pruned[id] = ts;
     }
@@ -78,9 +69,6 @@ export function saveTombstones(tombstones) {
   localStorage.setItem(STORAGE_KEYS.TOMBSTONES, JSON.stringify(pruned));
 }
 
-/**
- * Theme-Einstellung lesen/schreiben ('light' | 'dark' | 'system').
- */
 export function loadThemePreference() {
   return localStorage.getItem(STORAGE_KEYS.THEME) || 'system';
 }
@@ -97,131 +85,46 @@ export function saveShowCompleted(show) {
   localStorage.setItem(STORAGE_KEYS.SHOW_COMPLETED, String(Boolean(show)));
 }
 
-/**
- * Meldet den aktuellen Verbindungsstatus an die UI.
- * @param {'local'|'unconfigured'|'offline'|'connecting'|'connected'|'syncing'|'error'} status
- * @param {string} [message]
- */
+function loadDeviceToken() {
+  return localStorage.getItem(STORAGE_KEYS.DEVICE_TOKEN) || null;
+}
+
+function saveDeviceToken(token) {
+  if (token) {
+    localStorage.setItem(STORAGE_KEYS.DEVICE_TOKEN, token);
+  } else {
+    localStorage.removeItem(STORAGE_KEYS.DEVICE_TOKEN);
+  }
+}
+
+export function getConnectedEmail() {
+  return localStorage.getItem(STORAGE_KEYS.ACCOUNT_EMAIL) || null;
+}
+
+function saveConnectedEmail(email) {
+  if (email) {
+    localStorage.setItem(STORAGE_KEYS.ACCOUNT_EMAIL, email);
+  } else {
+    localStorage.removeItem(STORAGE_KEYS.ACCOUNT_EMAIL);
+  }
+}
+
+export function isWorkerConnected() {
+  return Boolean(isSyncConfigured() && loadDeviceToken());
+}
+
+/* ============================================================================
+   Status & Merge
+   ========================================================================== */
+
 function notifyStatus(status, message = '') {
   if (typeof statusListener === 'function') {
     statusListener({ status, message });
   }
 }
 
-/**
- * Gibt ein gültiges Access-Token zurück, falls der Nutzer angemeldet ist.
- * @returns {string|null}
- */
-export function getAccessToken() {
-  if (!accessToken || Date.now() >= tokenExpiresAt - 30000) {
-    return null;
-  }
-  return accessToken;
-}
-
-/**
- * Initialisiert Google Identity Services (falls Client-ID konfiguriert und Script geladen).
- * @param {{ onStatusChange?: Function, onSyncComplete?: Function }} handlers
- */
-export function initGoogleAuth(handlers = {}) {
-  statusListener = handlers.onStatusChange || null;
-  syncCompleteListener = handlers.onSyncComplete || null;
-
-  if (!navigator.onLine) {
-    notifyStatus('offline', 'Offline — Änderungen werden lokal gespeichert');
-    return;
-  }
-
-  if (!isGoogleConfigured()) {
-    notifyStatus('unconfigured', 'Lokal gespeichert (Google Client-ID in js/config.js optional)');
-    return;
-  }
-
-  notifyStatus('local', 'Lokal gespeichert');
-
-  // Falls GIS-Script bereits geladen ist, Token-Client sofort vorbereiten
-  ensureTokenClient();
-}
-
-/**
- * Erstellt bei Bedarf den GIS OAuth 2.0 Token-Client.
- * @returns {boolean}
- */
-function ensureTokenClient() {
-  if (tokenClient) return true;
-  const gsi = window.google?.accounts?.oauth2;
-  if (!gsi || !isGoogleConfigured()) return false;
-
-  tokenClient = gsi.initTokenClient({
-    client_id: CONFIG.CLIENT_ID,
-    scope: CONFIG.SCOPES,
-    callback: async (tokenResponse) => {
-      if (tokenResponse.error) {
-        notifyStatus('error', `Google-Anmeldung fehlgeschlagen: ${tokenResponse.error}`);
-        return;
-      }
-      accessToken = tokenResponse.access_token;
-      const expiresIn = Number(tokenResponse.expires_in || 3600);
-      tokenExpiresAt = Date.now() + expiresIn * 1000;
-      notifyStatus('connected', 'Mit Google verbunden');
-
-      try {
-        await syncWithDrive();
-      } catch (err) {
-        console.error('Drive-Sync nach Login fehlgeschlagen:', err);
-        notifyStatus('error', 'Sync mit Google Drive fehlgeschlagen');
-      }
-    }
-  });
-
-  return true;
-}
-
-/**
- * Startet den Google OAuth 2.0 Login-Flow über GIS.
- * @returns {{ started: boolean, reason?: string }}
- */
-export function connectGoogle() {
-  if (!navigator.onLine) {
-    notifyStatus('offline', 'Keine Internetverbindung');
-    return { started: false, reason: 'offline' };
-  }
-
-  if (!isGoogleConfigured()) {
-    return { started: false, reason: 'unconfigured' };
-  }
-
-  if (!ensureTokenClient()) {
-    notifyStatus('error', 'Google Identity Services konnte nicht geladen werden.');
-    return { started: false, reason: 'gis_unavailable' };
-  }
-
-  notifyStatus('connecting', 'Verbinde mit Google…');
-  tokenClient.requestAccessToken({ prompt: accessToken ? '' : 'consent' });
-  return { started: true };
-}
-
-/**
- * Trennt die Google-Verbindung und widerruft das aktuelle Token.
- */
-export function disconnectGoogle() {
-  const token = accessToken;
-  accessToken = null;
-  tokenExpiresAt = 0;
-  driveFileId = null;
-
-  if (token && window.google?.accounts?.oauth2) {
-    window.google.accounts.oauth2.revoke(token, () => {});
-  }
-
-  notifyStatus(isGoogleConfigured() ? 'local' : 'unconfigured', 'Google getrennt — Lokal aktiv');
-}
-
-/**
- * Führt zwei Aufgabenlisten deterministisch anhand von `updatedAt` und Tombstones zusammen.
- */
-function mergeCollections(localItems, remoteItems, localTombs, remoteTombs) {
-  const mergedTombs = { ...localTombs };
+function mergeCollections(remoteItems, localItems, remoteTombs, localTombs) {
+  const mergedTombs = { ...(localTombs || {}) };
   for (const [id, ts] of Object.entries(remoteTombs || {})) {
     if (!mergedTombs[id] || Date.parse(ts) > Date.parse(mergedTombs[id])) {
       mergedTombs[id] = ts;
@@ -237,7 +140,15 @@ function mergeCollections(localItems, remoteItems, localTombs, remoteTombs) {
     }
     const existing = byId.get(item.id);
     if (!existing || Date.parse(item.updatedAt || 0) >= Date.parse(existing.updatedAt || 0)) {
-      byId.set(item.id, item);
+      byId.set(item.id, {
+        ...item,
+        calendarEventId: item.calendarEventId || existing?.calendarEventId || null
+      });
+    } else if (!existing.calendarEventId && item.calendarEventId) {
+      byId.set(item.id, {
+        ...existing,
+        calendarEventId: item.calendarEventId
+      });
     }
   }
 
@@ -247,161 +158,224 @@ function mergeCollections(localItems, remoteItems, localTombs, remoteTombs) {
   };
 }
 
-/**
- * Sucht `quicktask_data.json` im Google Drive appDataFolder.
- * @param {string} token
- * @returns {Promise<string|null>}
- */
-async function findDriveFileId(token) {
-  if (driveFileId) return driveFileId;
+function consumeRedirectTokenFromHash() {
+  const hash = window.location.hash || '';
+  if (!hash.includes('qt_token=')) return null;
 
-  const query = encodeURIComponent(`name='${CONFIG.DRIVE_FILE_NAME}' and trashed=false`);
-  const url = `${DRIVE_API_BASE}/files?spaces=appDataFolder&q=${query}&fields=files(id,name,modifiedTime)&pageSize=1`;
-  const res = await fetch(url, {
-    headers: { Authorization: `Bearer ${token}` }
-  });
+  const params = new URLSearchParams(hash.slice(1));
+  const token = params.get('qt_token');
+  if (!token) return null;
 
-  if (!res.ok) {
-    throw new Error(`Drive-Suche fehlgeschlagen (${res.status})`);
-  }
-
-  const data = await res.json();
-  driveFileId = data.files?.[0]?.id || null;
-  return driveFileId;
+  saveDeviceToken(token);
+  params.delete('qt_token');
+  const nextHash = params.toString();
+  const cleanUrl = `${window.location.pathname}${window.location.search}${nextHash ? `#${nextHash}` : ''}`;
+  window.history.replaceState(null, '', cleanUrl);
+  return token;
 }
 
-/**
- * Lädt den JSON-Inhalt der AppData-Datei von Google Drive.
- * @param {string} fileId
- * @param {string} token
- */
-async function downloadDriveFile(fileId, token) {
-  const res = await fetch(`${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?alt=media`, {
-    headers: { Authorization: `Bearer ${token}` }
-  });
-  if (!res.ok) {
-    throw new Error(`Drive-Download fehlgeschlagen (${res.status})`);
+/* ============================================================================
+   Worker Auth & Synchronisation
+   ========================================================================== */
+
+export function connectWorkerAccount() {
+  if (!navigator.onLine) {
+    notifyStatus('offline', 'Keine Internetverbindung');
+    return { started: false, reason: 'offline' };
   }
-  return res.json();
+
+  if (!isSyncConfigured()) {
+    return { started: false, reason: 'unconfigured' };
+  }
+
+  notifyStatus('connecting', 'Weiterleitung zu Google…');
+  const redirectTarget = `${window.location.origin}${window.location.pathname}`;
+  const loginUrl = `${CONFIG.WORKER_URL}/auth/login?redirect=${encodeURIComponent(redirectTarget)}`;
+  window.location.assign(loginUrl);
+  return { started: true };
 }
 
-/**
- * Erstellt oder aktualisiert `quicktask_data.json` im Google Drive appDataFolder.
- * @param {object} payload
- * @param {string} token
- * @param {string|null} existingId
- */
-async function uploadDriveFile(payload, token, existingId) {
-  const jsonBody = JSON.stringify(payload);
+export async function disconnectWorkerAccount() {
+  const token = loadDeviceToken();
+  saveDeviceToken(null);
+  saveConnectedEmail(null);
+  clearTimeout(syncTimer);
 
-  if (existingId) {
-    const res = await fetch(
-      `${DRIVE_UPLOAD_BASE}/files/${encodeURIComponent(existingId)}?uploadType=media`,
-      {
-        method: 'PATCH',
+  if (token && isSyncConfigured() && navigator.onLine) {
+    fetch(`${CONFIG.WORKER_URL}/auth/logout`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` }
+    }).catch(() => {});
+  }
+
+  notifyStatus(isSyncConfigured() ? 'local' : 'unconfigured', 'Gerät getrennt — Lokal aktiv');
+}
+
+export async function syncWithWorker({ silent = false } = {}) {
+  const token = loadDeviceToken();
+  if (!token || !isSyncConfigured()) return null;
+
+  if (!navigator.onLine) {
+    notifyStatus('offline', 'Offline — Änderungen lokal gespeichert');
+    return null;
+  }
+
+  if (inFlightSync) {
+    pendingResync = true;
+    return inFlightSync;
+  }
+
+  if (!silent) {
+    notifyStatus('syncing', 'Synchronisiere…');
+  }
+
+  const run = async () => {
+    try {
+      const localItems = loadLocalItems();
+      const localTombs = loadTombstones();
+      const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Berlin';
+
+      const res = await fetch(`${CONFIG.WORKER_URL}/api/sync`, {
+        method: 'POST',
         headers: {
           Authorization: `Bearer ${token}`,
           'Content-Type': 'application/json'
         },
-        body: jsonBody
+        body: JSON.stringify({
+          items: localItems,
+          tombstones: localTombs,
+          timeZone
+        })
+      });
+
+      if (res.status === 401) {
+        saveDeviceToken(null);
+        saveConnectedEmail(null);
+        notifyStatus('local', 'Sitzung abgelaufen — bitte neu verbinden');
+        return null;
       }
-    );
-    if (!res.ok) {
-      throw new Error(`Drive-Update fehlgeschlagen (${res.status})`);
+
+      if (!res.ok) {
+        throw new Error(`Sync HTTP ${res.status}`);
+      }
+
+      const data = await res.json();
+      const latestLocalItems = loadLocalItems();
+      const latestLocalTombs = loadTombstones();
+      const merged = mergeCollections(
+        data.items || [],
+        latestLocalItems,
+        data.tombstones || {},
+        latestLocalTombs
+      );
+
+      saveLocalItems(merged.items);
+      saveTombstones(merged.tombstones);
+      lastSyncSuccessAt = Date.now();
+
+      if (data.googleNeedsReconnect) {
+        notifyStatus(
+          'google_expired',
+          'Cloudflare-Sync aktiv, aber Google-Kalender-Token abgelaufen — bitte neu verbinden'
+        );
+      } else {
+        notifyStatus('connected', 'Automatisch synchronisiert (Cloudflare & Kalender)');
+      }
+
+      if (typeof syncCompleteListener === 'function') {
+        syncCompleteListener(merged.items, {
+          googleNeedsReconnect: Boolean(data.googleNeedsReconnect)
+        });
+      }
+
+      return merged.items;
+    } catch (err) {
+      console.error('Worker-Sync fehlgeschlagen:', err);
+      notifyStatus('error', 'Sync fehlgeschlagen — lokal gesichert');
+      return null;
+    } finally {
+      inFlightSync = null;
+      if (pendingResync) {
+        pendingResync = false;
+        scheduleSync();
+      }
     }
-    return existingId;
-  }
+  };
 
-  const boundary = 'quicktask_multipart_boundary';
-  const metadata = JSON.stringify({
-    name: CONFIG.DRIVE_FILE_NAME,
-    parents: ['appDataFolder']
-  });
-
-  const multipartBody =
-    `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadata}\r\n` +
-    `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${jsonBody}\r\n` +
-    `--${boundary}--`;
-
-  const res = await fetch(`${DRIVE_UPLOAD_BASE}/files?uploadType=multipart&fields=id`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': `multipart/related; boundary=${boundary}`
-    },
-    body: multipartBody
-  });
-
-  if (!res.ok) {
-    throw new Error(`Drive-Upload fehlgeschlagen (${res.status})`);
-  }
-
-  const created = await res.json();
-  driveFileId = created.id;
-  return driveFileId;
+  inFlightSync = run();
+  return inFlightSync;
 }
 
-/**
- * Synchronisiert lokale Einträge bidirektional mit Google Drive (`quicktask_data.json`).
- */
-export async function syncWithDrive() {
-  const token = getAccessToken();
-  if (!token || !navigator.onLine) return null;
-
-  notifyStatus('syncing', 'Synchronisiere…');
-
-  const localItems = loadLocalItems();
-  const localTombs = loadTombstones();
-
-  const existingId = await findDriveFileId(token);
-  let remoteData = { items: [], tombstones: {} };
-
-  if (existingId) {
-    try {
-      remoteData = (await downloadDriveFile(existingId, token)) || remoteData;
-    } catch {
-      remoteData = { items: [], tombstones: {} };
-    }
-  }
-
-  const merged = mergeCollections(
-    localItems,
-    remoteData.items || [],
-    localTombs,
-    remoteData.tombstones || {}
-  );
-
-  saveLocalItems(merged.items);
-  saveTombstones(merged.tombstones);
-
-  await uploadDriveFile(
-    {
-      version: 1,
-      updatedAt: new Date().toISOString(),
-      items: merged.items,
-      tombstones: merged.tombstones
-    },
-    token,
-    existingId
-  );
-
-  notifyStatus('connected', 'Synchronisiert mit Google');
-  if (typeof syncCompleteListener === 'function') {
-    syncCompleteListener(merged.items);
-  }
-  return merged.items;
-}
-
-/**
- * Plant einen verzögerten Drive-Sync nach lokalen Änderungen (Debouncing).
- */
-export function scheduleDriveSync() {
-  if (!getAccessToken() || !navigator.onLine) return;
+export function scheduleSync() {
+  if (!isWorkerConnected() || !navigator.onLine) return;
   clearTimeout(syncTimer);
   syncTimer = setTimeout(() => {
-    syncWithDrive().catch((err) => {
-      console.error('Automatischer Drive-Sync fehlgeschlagen:', err);
-      notifyStatus('error', 'Sync fehlgeschlagen — lokal gesichert');
-    });
-  }, 600);
+    syncWithWorker({ silent: false });
+  }, 500);
+}
+
+function bindSyncLifecycleEvents() {
+  if (listenersBound) return;
+  listenersBound = true;
+
+  const maybeForegroundSync = () => {
+    if (!isWorkerConnected() || !navigator.onLine) return;
+    if (Date.now() - lastSyncSuccessAt > 4000) {
+      syncWithWorker({ silent: true });
+    }
+  };
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      maybeForegroundSync();
+    }
+  });
+
+  window.addEventListener('focus', maybeForegroundSync);
+
+  window.addEventListener('online', () => {
+    if (isWorkerConnected()) {
+      syncWithWorker({ silent: false });
+    } else {
+      notifyStatus(isSyncConfigured() ? 'local' : 'unconfigured', 'Online — Lokal gespeichert');
+    }
+  });
+
+  window.addEventListener('offline', () => {
+    notifyStatus('offline', 'Offline — Änderungen lokal gespeichert');
+  });
+
+  clearInterval(pollTimer);
+  pollTimer = setInterval(() => {
+    if (document.visibilityState === 'visible' && navigator.onLine && isWorkerConnected()) {
+      syncWithWorker({ silent: true });
+    }
+  }, CONFIG.SYNC_INTERVAL_MS || 30000);
+}
+
+export function initAuth(handlers = {}) {
+  statusListener = handlers.onStatusChange || null;
+  syncCompleteListener = handlers.onSyncComplete || null;
+
+  consumeRedirectTokenFromHash();
+  bindSyncLifecycleEvents();
+
+  if (!isSyncConfigured()) {
+    notifyStatus('unconfigured', 'Lokal gespeichert (Worker-URL in js/config.js fehlt)');
+    return;
+  }
+
+  if (!navigator.onLine) {
+    notifyStatus('offline', 'Offline — Änderungen werden lokal gespeichert');
+    return;
+  }
+
+  if (!loadDeviceToken()) {
+    notifyStatus('local', 'Lokal — einmalig verbinden für Geräte- & Kalender-Sync');
+    return;
+  }
+
+  // Bereits verbundenes Gerät: direkt beim Start automatisch synchronisieren
+  notifyStatus('connected', 'Cloudflare-Sync aktiv');
+  syncWithWorker({ silent: false });
 }

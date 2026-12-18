@@ -2,10 +2,11 @@
  * QuickTask — Hauptsteuerung, UI-Events & Keyboard-Shortcuts
  */
 
-import { isGoogleConfigured } from './config.js';
+import { isSyncConfigured } from './config.js';
 import {
   parseTaskInput,
   computeNextOccurrence,
+  shiftDueDate,
   formatDueDate
 } from './parser.js';
 import {
@@ -17,13 +18,13 @@ import {
   saveThemePreference,
   loadShowCompleted,
   saveShowCompleted,
-  initGoogleAuth,
-  connectGoogle,
-  disconnectGoogle,
-  getAccessToken,
-  scheduleDriveSync
+  initAuth,
+  connectWorkerAccount,
+  disconnectWorkerAccount,
+  isWorkerConnected,
+  scheduleSync,
+  syncWithWorker
 } from './storage.js';
-import { syncTaskToCalendar, deleteCalendarEvent } from './calendar.js';
 
 const dom = {
   form: document.getElementById('quick-add-form'),
@@ -42,6 +43,9 @@ const dom = {
   googleLabel: document.getElementById('google-status-label'),
   setupDialog: document.getElementById('setup-dialog'),
   closeDialogBtn: document.getElementById('close-dialog-btn'),
+  syncNowBtn: document.getElementById('sync-now-btn'),
+  reconnectGoogleBtn: document.getElementById('reconnect-google-btn'),
+  disconnectBtn: document.getElementById('disconnect-btn'),
   toast: document.getElementById('toast')
 };
 
@@ -50,6 +54,7 @@ let tombstones = loadTombstones();
 let showCompleted = loadShowCompleted();
 let currentAuthStatus = 'local';
 let editingId = null;
+let waitingEditId = null;
 let toastTimer = null;
 
 /* ============================================================================
@@ -114,7 +119,9 @@ function renderParserPreview(rawValue) {
   }
 
   const parsed = parseTaskInput(trimmed);
-  const hasMetadata = Boolean(parsed.dueDate || parsed.dueTime || parsed.recurrence);
+  const hasMetadata = Boolean(
+    parsed.dueDate || parsed.dueTime || parsed.recurrence || parsed.waitingFor
+  );
 
   if (!hasMetadata) {
     dom.preview.hidden = true;
@@ -125,20 +132,34 @@ function renderParserPreview(rawValue) {
   const chips = [];
 
   if (parsed.title) {
-    chips.push(`<span class="preview-chip preview-chip--title" title="Erkannter Titel">📝 ${escapeHtml(parsed.title)}</span>`);
+    chips.push(
+      `<span class="preview-chip preview-chip--title" title="Erkannter Titel">📝 ${escapeHtml(parsed.title)}</span>`
+    );
   }
 
   if (parsed.dueDate) {
     const formatted = formatDueDate(parsed.dueDate);
-    chips.push(`<span class="preview-chip preview-chip--date">📅 ${escapeHtml(formatted.text)}</span>`);
+    chips.push(
+      `<span class="preview-chip preview-chip--date">📅 ${escapeHtml(formatted.text)}</span>`
+    );
   }
 
   if (parsed.dueTime) {
-    chips.push(`<span class="preview-chip preview-chip--time">🕒 ${escapeHtml(parsed.dueTime)} Uhr</span>`);
+    chips.push(
+      `<span class="preview-chip preview-chip--time">🕒 ${escapeHtml(parsed.dueTime)} Uhr</span>`
+    );
   }
 
   if (parsed.recurrenceLabel) {
-    chips.push(`<span class="preview-chip preview-chip--recurrence">🔁 ${escapeHtml(parsed.recurrenceLabel)}</span>`);
+    chips.push(
+      `<span class="preview-chip preview-chip--recurrence">🔁 ${escapeHtml(parsed.recurrenceLabel)}</span>`
+    );
+  }
+
+  if (parsed.waitingFor) {
+    chips.push(
+      `<span class="preview-chip preview-chip--waiting">⏳ ${escapeHtml(parsed.waitingFor)}</span>`
+    );
   }
 
   dom.preview.innerHTML = `${chips.join('')}<span class="preview-hint">Enter ↵</span>`;
@@ -149,28 +170,10 @@ function renderParserPreview(rawValue) {
    CRUD & Synchronisation
    ========================================================================== */
 
-function persistAndSync(taskToCalendar = null) {
+function persistAndSync() {
   saveLocalItems(items);
   saveTombstones(tombstones);
-  scheduleDriveSync();
-
-  const token = getAccessToken();
-  if (taskToCalendar && token && navigator.onLine) {
-    syncTaskToCalendar(taskToCalendar, token)
-      .then(({ calendarEventId }) => {
-        const target = items.find((i) => i.id === taskToCalendar.id);
-        if (target && target.calendarEventId !== calendarEventId) {
-          target.calendarEventId = calendarEventId;
-          saveLocalItems(items);
-          scheduleDriveSync();
-          renderList();
-        }
-      })
-      .catch((err) => {
-        console.error('Google Calendar Sync fehlgeschlagen:', err);
-        showToast('Lokal gespeichert — Kalender-Sync fehlgeschlagen');
-      });
-  }
+  scheduleSync();
 }
 
 function addItemFromInput(rawText) {
@@ -182,7 +185,9 @@ function addItemFromInput(rawText) {
 
   const nowIso = new Date().toISOString();
   const newItem = {
-    id: crypto.randomUUID ? crypto.randomUUID() : `qt-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+    id: crypto.randomUUID
+      ? crypto.randomUUID()
+      : `qt-${Date.now()}-${Math.random().toString(16).slice(2)}`,
     title: parsed.title,
     completed: false,
     completedAt: null,
@@ -190,6 +195,7 @@ function addItemFromInput(rawText) {
     dueTime: parsed.dueTime,
     recurrence: parsed.recurrence,
     recurrenceLabel: parsed.recurrenceLabel,
+    waitingFor: parsed.waitingFor || null,
     calendarEventId: null,
     createdAt: nowIso,
     updatedAt: nowIso
@@ -199,7 +205,7 @@ function addItemFromInput(rawText) {
   dom.input.value = '';
   renderParserPreview('');
   renderList();
-  persistAndSync(newItem.dueDate ? newItem : null);
+  persistAndSync();
 }
 
 function toggleItemCompletion(id) {
@@ -215,7 +221,7 @@ function toggleItemCompletion(id) {
     item.dueDate = nextDate;
     item.updatedAt = nowIso;
     renderList();
-    persistAndSync(item);
+    persistAndSync();
     const formatted = formatDueDate(nextDate, now);
     showToast(`Nächster Termin: ${formatted.text}`);
     return;
@@ -226,27 +232,72 @@ function toggleItemCompletion(id) {
   item.updatedAt = nowIso;
 
   renderList();
-  persistAndSync(item.dueDate || item.calendarEventId ? item : null);
+  persistAndSync();
+}
+
+function rescheduleItem(id, days) {
+  const item = items.find((i) => i.id === id);
+  if (!item || item.completed) return;
+
+  const now = new Date();
+  const nextDate = shiftDueDate(item.dueDate, days, now);
+  item.dueDate = nextDate;
+  item.updatedAt = now.toISOString();
+
+  renderList();
+  persistAndSync();
+
+  const formatted = formatDueDate(nextDate, now);
+  const timePart = item.dueTime ? ` · ${item.dueTime}` : '';
+  showToast(`Verschoben auf: ${formatted.text}${timePart}`);
+}
+
+function toggleWaitingStatus(id) {
+  const item = items.find((i) => i.id === id);
+  if (!item || item.completed) return;
+
+  if (item.waitingFor) {
+    item.waitingFor = null;
+    if (waitingEditId === id) waitingEditId = null;
+    showToast('„Wartet auf“-Status entfernt');
+  } else {
+    item.waitingFor = 'Rückmeldung';
+    showToast('Als „Wartet auf“ markiert (Badge klicken zum Ergänzen)');
+  }
+  item.updatedAt = new Date().toISOString();
+
+  renderList();
+  persistAndSync();
+}
+
+function saveWaitingNote(id, rawValue) {
+  const item = items.find((i) => i.id === id);
+  waitingEditId = null;
+  if (!item) {
+    renderList();
+    return;
+  }
+
+  const trimmed = rawValue.trim();
+  item.waitingFor = trimmed || null;
+  item.updatedAt = new Date().toISOString();
+
+  renderList();
+  persistAndSync();
 }
 
 function deleteItem(id) {
   const idx = items.findIndex((i) => i.id === id);
   if (idx === -1) return;
 
-  const [removed] = items.splice(idx, 1);
+  items.splice(idx, 1);
   tombstones[id] = new Date().toISOString();
 
   if (editingId === id) editingId = null;
+  if (waitingEditId === id) waitingEditId = null;
 
   renderList();
-  persistAndSync(null);
-
-  const token = getAccessToken();
-  if (removed.calendarEventId && token && navigator.onLine) {
-    deleteCalendarEvent(removed.calendarEventId, token).catch((err) => {
-      console.error('Kalendereintrag konnte nicht gelöscht werden:', err);
-    });
-  }
+  persistAndSync();
 }
 
 function clearCompletedItems() {
@@ -254,18 +305,21 @@ function clearCompletedItems() {
   if (completed.length === 0) return;
 
   const nowIso = new Date().toISOString();
-  const token = getAccessToken();
   for (const item of completed) {
     tombstones[item.id] = nowIso;
-    if (item.calendarEventId && token && navigator.onLine) {
-      deleteCalendarEvent(item.calendarEventId, token).catch(() => {});
-    }
   }
 
   items = items.filter((i) => !i.completed);
   renderList();
-  persistAndSync(null);
+  persistAndSync();
   showToast('Erledigte Einträge entfernt');
+}
+
+function formatWaitingToken(waitingFor) {
+  if (!waitingFor) return '';
+  if (waitingFor === 'Rückmeldung') return '#wartet';
+  if (/\s/.test(waitingFor)) return `#wartet(${waitingFor})`;
+  return `#wartet:${waitingFor}`;
 }
 
 function reconstructRawText(item) {
@@ -279,6 +333,9 @@ function reconstructRawText(item) {
   }
   if (item.recurrenceLabel) {
     parts.push(`!${item.recurrenceLabel.toLowerCase()}`);
+  }
+  if (item.waitingFor) {
+    parts.push(formatWaitingToken(item.waitingFor));
   }
   return parts.join(' ');
 }
@@ -303,16 +360,16 @@ function saveInlineEdit(id, newRawText) {
     return;
   }
 
-  const hadDateOrEvent = Boolean(item.dueDate || item.calendarEventId);
   item.title = parsed.title;
   item.dueDate = parsed.dueDate;
   item.dueTime = parsed.dueTime;
   item.recurrence = parsed.recurrence;
   item.recurrenceLabel = parsed.recurrenceLabel;
+  item.waitingFor = parsed.waitingFor || null;
   item.updatedAt = new Date().toISOString();
 
   renderList();
-  persistAndSync(hadDateOrEvent || item.dueDate ? item : null);
+  persistAndSync();
 }
 
 /* ============================================================================
@@ -321,8 +378,6 @@ function saveInlineEdit(id, newRawText) {
 
 function sortActiveItems(list) {
   return [...list].sort((a, b) => {
-    // Aufgaben mit Datum vor reinen Kurznotizen oder nach Fälligkeit?
-    // Chronologisch nach Datum/Zeit, gefolgt von Kurznotizen nach Erstellungszeit
     const aHasDate = Boolean(a.dueDate);
     const bHasDate = Boolean(b.dueDate);
     if (aHasDate && !bHasDate) return -1;
@@ -344,10 +399,23 @@ function escapeHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
+function createQuickShiftButton(label, title, onClick) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'quick-shift-btn';
+  btn.textContent = label;
+  btn.title = title;
+  btn.setAttribute('aria-label', title);
+  btn.addEventListener('click', onClick);
+  return btn;
+}
+
 function createItemElement(item) {
   const li = document.createElement('li');
-  const isNoteOnly = !item.dueDate && !item.dueTime && !item.recurrence;
-  li.className = `task-item${item.completed ? ' is-completed' : ''}${isNoteOnly ? ' is-note' : ' is-task'}`;
+  const hasMeta = Boolean(
+    item.dueDate || item.dueTime || item.recurrence || item.waitingFor || item.calendarEventId
+  );
+  li.className = `task-item${item.completed ? ' is-completed' : ''}${hasMeta ? ' is-task' : ' is-note'}${item.waitingFor ? ' is-waiting' : ''}`;
   li.dataset.id = item.id;
 
   // Checkbox
@@ -365,7 +433,7 @@ function createItemElement(item) {
     : '';
   checkbox.addEventListener('click', () => toggleItemCompletion(item.id));
 
-  // Inhalt (Titel + Badges oder Inline-Editor)
+  // Inhalt (Titel + Badges + Schnellaktionen oder Inline-Editor)
   const body = document.createElement('div');
   body.className = 'task-body';
 
@@ -408,18 +476,20 @@ function createItemElement(item) {
     titleEl.tabIndex = 0;
     titleEl.addEventListener('click', () => {
       editingId = item.id;
+      waitingEditId = null;
       renderList();
     });
     titleEl.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' || e.key === 'F2') {
         e.preventDefault();
         editingId = item.id;
+        waitingEditId = null;
         renderList();
       }
     });
     body.appendChild(titleEl);
 
-    if (!isNoteOnly) {
+    if (hasMeta || waitingEditId === item.id) {
       const meta = document.createElement('div');
       meta.className = 'task-meta';
 
@@ -439,6 +509,54 @@ function createItemElement(item) {
         meta.appendChild(recBadge);
       }
 
+      if (waitingEditId === item.id) {
+        const waitInput = document.createElement('input');
+        waitInput.type = 'text';
+        waitInput.className = 'waiting-inline-input';
+        waitInput.placeholder = 'Wartet auf… (z. B. Max)';
+        waitInput.value = item.waitingFor && item.waitingFor !== 'Rückmeldung' ? item.waitingFor : '';
+        waitInput.setAttribute('aria-label', 'Wartet auf Notiz');
+
+        let waitHandled = false;
+        waitInput.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            waitHandled = true;
+            saveWaitingNote(item.id, waitInput.value || 'Rückmeldung');
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            waitHandled = true;
+            waitingEditId = null;
+            renderList();
+          }
+        });
+        waitInput.addEventListener('blur', () => {
+          if (!waitHandled) {
+            saveWaitingNote(item.id, waitInput.value || 'Rückmeldung');
+          }
+        });
+
+        meta.appendChild(waitInput);
+        requestAnimationFrame(() => {
+          waitInput.focus();
+          waitInput.select();
+        });
+      } else if (item.waitingFor) {
+        const waitBadge = document.createElement('button');
+        waitBadge.type = 'button';
+        waitBadge.className = 'meta-badge meta-badge--waiting';
+        waitBadge.title = 'Klicken, um „Wartet auf“-Grund einzugeben';
+        waitBadge.textContent =
+          item.waitingFor === 'Rückmeldung' ? '⏳ Wartet' : `⏳ Wartet: ${item.waitingFor}`;
+        waitBadge.addEventListener('click', () => {
+          if (item.completed) return;
+          waitingEditId = item.id;
+          editingId = null;
+          renderList();
+        });
+        meta.appendChild(waitBadge);
+      }
+
       if (item.calendarEventId) {
         const calBadge = document.createElement('span');
         calBadge.className = 'meta-badge meta-badge--synced';
@@ -448,6 +566,36 @@ function createItemElement(item) {
       }
 
       body.appendChild(meta);
+    }
+
+    if (!item.completed) {
+      const actions = document.createElement('div');
+      actions.className = 'task-quick-actions';
+
+      actions.append(
+        createQuickShiftButton('+1T', 'Auf morgen / +1 Tag verschieben', () =>
+          rescheduleItem(item.id, 1)
+        ),
+        createQuickShiftButton('+3T', 'Um 3 Tage verschieben', () =>
+          rescheduleItem(item.id, 3)
+        ),
+        createQuickShiftButton('+1W', 'Um 1 Woche verschieben', () =>
+          rescheduleItem(item.id, 7)
+        )
+      );
+
+      const waitBtn = document.createElement('button');
+      waitBtn.type = 'button';
+      waitBtn.className = `quick-shift-btn quick-shift-btn--wait${item.waitingFor ? ' is-active' : ''}`;
+      waitBtn.textContent = '⏳';
+      waitBtn.title = item.waitingFor
+        ? '„Wartet auf“-Markierung entfernen'
+        : 'Als „Wartet auf“ markieren';
+      waitBtn.setAttribute('aria-pressed', String(Boolean(item.waitingFor)));
+      waitBtn.addEventListener('click', () => toggleWaitingStatus(item.id));
+      actions.appendChild(waitBtn);
+
+      body.appendChild(actions);
     }
   }
 
@@ -496,7 +644,7 @@ function renderList() {
 }
 
 /* ============================================================================
-   Google Verbindungsstatus UI
+   Sync & Verbindungsstatus UI
    ========================================================================== */
 
 function updateAuthUI({ status, message }) {
@@ -506,7 +654,7 @@ function updateAuthUI({ status, message }) {
 
   switch (status) {
     case 'connected':
-      dom.googleLabel.textContent = 'Google aktiv';
+      dom.googleLabel.textContent = 'Sync aktiv';
       break;
     case 'syncing':
       dom.googleLabel.textContent = 'Sync…';
@@ -514,37 +662,44 @@ function updateAuthUI({ status, message }) {
     case 'connecting':
       dom.googleLabel.textContent = 'Verbinde…';
       break;
+    case 'google_expired':
+      dom.googleLabel.textContent = 'Kalender erneuern';
+      break;
     case 'offline':
       dom.googleLabel.textContent = 'Offline · Lokal';
       break;
     case 'error':
-      dom.googleLabel.textContent = 'Lokal (Sync-Fehler)';
+      dom.googleLabel.textContent = 'Sync-Fehler';
       break;
     case 'unconfigured':
     case 'local':
     default:
-      dom.googleLabel.textContent = isGoogleConfigured() ? 'Lokal · Verbinden' : 'Lokal';
+      dom.googleLabel.textContent = isSyncConfigured() ? 'Verbinden' : 'Lokal';
       break;
   }
 }
 
-function handleGoogleButtonClick() {
-  if (currentAuthStatus === 'connected' || currentAuthStatus === 'syncing') {
-    disconnectGoogle();
-    showToast('Google-Verbindung getrennt');
+function handleStatusButtonClick() {
+  if (currentAuthStatus === 'google_expired') {
+    connectWorkerAccount();
     return;
   }
 
-  if (!isGoogleConfigured()) {
+  if (isWorkerConnected()) {
     if (typeof dom.setupDialog?.showModal === 'function') {
       dom.setupDialog.showModal();
     } else {
-      showToast('Client-ID in js/config.js hinterlegen, um Google zu verbinden');
+      syncWithWorker({ silent: false });
     }
     return;
   }
 
-  const res = connectGoogle();
+  if (!isSyncConfigured()) {
+    showToast('Worker-URL in js/config.js hinterlegen');
+    return;
+  }
+
+  const res = connectWorkerAccount();
   if (!res.started && res.reason === 'offline') {
     showToast('Offline — Verbindung nicht möglich');
   }
@@ -579,12 +734,34 @@ function bindEvents() {
 
   dom.clearCompletedBtn.addEventListener('click', clearCompletedItems);
   dom.themeToggle.addEventListener('click', toggleTheme);
-  dom.googleBtn.addEventListener('click', handleGoogleButtonClick);
+  dom.googleBtn.addEventListener('click', handleStatusButtonClick);
 
   if (dom.closeDialogBtn && dom.setupDialog) {
     dom.closeDialogBtn.addEventListener('click', () => dom.setupDialog.close());
     dom.setupDialog.addEventListener('click', (e) => {
       if (e.target === dom.setupDialog) dom.setupDialog.close();
+    });
+  }
+
+  if (dom.syncNowBtn) {
+    dom.syncNowBtn.addEventListener('click', () => {
+      dom.setupDialog?.close();
+      syncWithWorker({ silent: false });
+    });
+  }
+
+  if (dom.reconnectGoogleBtn) {
+    dom.reconnectGoogleBtn.addEventListener('click', () => {
+      dom.setupDialog?.close();
+      connectWorkerAccount();
+    });
+  }
+
+  if (dom.disconnectBtn) {
+    dom.disconnectBtn.addEventListener('click', () => {
+      dom.setupDialog?.close();
+      disconnectWorkerAccount();
+      showToast('Dieses Gerät wurde getrennt');
     });
   }
 
@@ -603,25 +780,11 @@ function bindEvents() {
     }
   });
 
-  // System-Theme & Online/Offline beobachten
+  // System-Theme beobachten
   window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
     if (loadThemePreference() === 'system') {
       applyTheme('system');
     }
-  });
-
-  window.addEventListener('online', () => {
-    initGoogleAuth({
-      onStatusChange: updateAuthUI,
-      onSyncComplete: (mergedItems) => {
-        items = mergedItems;
-        renderList();
-      }
-    });
-  });
-
-  window.addEventListener('offline', () => {
-    updateAuthUI({ status: 'offline', message: 'Offline — Änderungen lokal gespeichert' });
   });
 }
 
@@ -643,11 +806,14 @@ function init() {
   bindEvents();
   registerServiceWorker();
 
-  initGoogleAuth({
+  initAuth({
     onStatusChange: updateAuthUI,
-    onSyncComplete: (mergedItems) => {
+    onSyncComplete: (mergedItems, meta = {}) => {
       items = mergedItems;
       renderList();
+      if (meta.googleNeedsReconnect) {
+        showToast('Google-Kalender-Token abgelaufen — oben „Kalender erneuern“ klicken');
+      }
     }
   });
 

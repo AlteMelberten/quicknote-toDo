@@ -4,7 +4,7 @@
  * und Android sofort startet und ohne Netzwerkverbindung vollständig funktioniert.
  */
 
-const CACHE_NAME = 'quicktask-shell-v1';
+const CACHE_NAME = 'quicktask-shell-v2';
 
 const APP_SHELL_ASSETS = [
   './',
@@ -14,7 +14,6 @@ const APP_SHELL_ASSETS = [
   './js/app.js',
   './js/parser.js',
   './js/storage.js',
-  './js/calendar.js',
   './js/config.js',
   './icons/icon.svg',
   './icons/icon-192.png',
@@ -47,7 +46,7 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(request.url);
 
-  // Externe Google-APIs und Auth-Endpunkte niemals cachen
+  // Externe Worker- und API-Endpunkte niemals cachen
   if (url.origin !== self.location.origin) {
     return;
   }
