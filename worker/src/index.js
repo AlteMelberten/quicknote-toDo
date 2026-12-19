@@ -152,12 +152,28 @@ function mergeCollections(remoteItems, clientItems, remoteTombs, clientTombs) {
       const preservedEventId = item.calendarEventId || existing?.calendarEventId || null;
       byId.set(item.id, {
         ...item,
+        calendarSyncEnabled:
+          item.calendarSyncEnabled === undefined
+            ? existing?.calendarSyncEnabled
+            : item.calendarSyncEnabled,
         calendarEventId: preservedEventId
       });
     } else if (!existing.calendarEventId && item.calendarEventId) {
       byId.set(item.id, {
         ...existing,
+        calendarSyncEnabled:
+          existing.calendarSyncEnabled === undefined
+            ? item.calendarSyncEnabled
+            : existing.calendarSyncEnabled,
         calendarEventId: item.calendarEventId
+      });
+    } else if (
+      existing.calendarSyncEnabled === undefined &&
+      item.calendarSyncEnabled !== undefined
+    ) {
+      byId.set(item.id, {
+        ...existing,
+        calendarSyncEnabled: item.calendarSyncEnabled
       });
     }
   }
@@ -312,8 +328,17 @@ function taskCalendarSignature(task) {
     task.dueTime || null,
     task.recurrence || null,
     Boolean(task.completed),
-    task.waitingFor || null
+    task.waitingFor || null,
+    task.calendarSyncEnabled !== false
   ]);
+}
+
+function shouldHaveCalendarEvent(task) {
+  return (
+    task.calendarSyncEnabled !== false &&
+    Boolean(task.dueDate) &&
+    (!task.completed || Boolean(task.recurrence))
+  );
 }
 
 async function syncChangedTasksWithCalendar(items, tombstones, existingItems, env, timeZone) {
@@ -326,7 +351,7 @@ async function syncChangedTasksWithCalendar(items, tombstones, existingItems, en
   for (const item of items) {
     const sig = taskCalendarSignature(item);
     const prev = calendarState[item.id];
-    const shouldHaveEvent = Boolean(item.dueDate) && (!item.completed || Boolean(item.recurrence));
+    const shouldHaveEvent = shouldHaveCalendarEvent(item);
 
     if (!prev) {
       if (shouldHaveEvent || item.calendarEventId) {
@@ -378,7 +403,7 @@ async function syncChangedTasksWithCalendar(items, tombstones, existingItems, en
   };
 
   for (const { item, sig } of tasksToUpdate) {
-    const shouldHaveEvent = Boolean(item.dueDate) && (!item.completed || Boolean(item.recurrence));
+    const shouldHaveEvent = shouldHaveCalendarEvent(item);
     const currentEventId = item.calendarEventId || calendarState[item.id]?.eventId || null;
 
     try {

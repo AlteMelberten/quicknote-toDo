@@ -5,3 +5,5 @@ desktop.ini
 worker/node_modules/
 worker/.wrangler/
 worker/.dev.vars
+.vscode/
+.gitignore

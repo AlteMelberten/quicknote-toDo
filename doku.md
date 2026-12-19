@@ -164,7 +164,8 @@ Regelmäßige Hintergrund- und Fokus-Aktualisierungen verwenden einen schreibges
 - **Konfliktlösung / Merge:** `mergeCollections()` führt lokale und entfernte Einträge deterministisch anhand von `updatedAt` zusammen. Tombstones verhindern, dass auf einem Gerät gelöschte Aufgaben durch einen Sync wieder erscheinen.
 
 #### Google Calendar Sync (`js/calendar.js`)
-- Aufgaben mit `dueDate` werden automatisch in den primären Kalender (`CALENDAR_ID: 'primary'`) synchronisiert (`POST`, `PATCH`, `DELETE`).
+- Aufgaben mit `dueDate` werden standardmäßig in den primären Kalender (`CALENDAR_ID: 'primary'`) synchronisiert (`POST`, `PATCH`, `DELETE`). Das `cal`-Badge an terminierten Einträgen zeigt den Status und schaltet die Synchronisierung per Klick ein oder aus; beim Ausschalten wird ein vorhandenes Kalender-Event entfernt.
+- Die Auswahl wird im Eintrag gespeichert und mit den anderen Geräten synchronisiert. Einträge ohne Datum oder Uhrzeit zeigen kein `cal`-Badge.
 - **Mit Uhrzeit (`dueTime`):** Termin mit lokalem RFC-3339-Zeitstempel und Standarddauer von `30` Minuten (`CONFIG.DEFAULT_EVENT_DURATION_MINUTES`).
 - **Ohne Uhrzeit:** Ganztagestermin (`start.date` bis Folgetag `end.date`).
 - **Wiederkehrende Aufgaben:** Überträgt die `RRULE` an Google Calendar; beim Weiterschalten auf das nächste Datum wird der Termin aktualisiert.
