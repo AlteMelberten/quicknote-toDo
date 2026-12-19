@@ -140,14 +140,38 @@ function mergeCollections(remoteItems, localItems, remoteTombs, localTombs) {
     }
     const existing = byId.get(item.id);
     if (!existing || Date.parse(item.updatedAt || 0) >= Date.parse(existing.updatedAt || 0)) {
+      const calendarSyncDisabled =
+        item.calendarSyncEnabled === false && existing?.calendarSyncEnabled === false;
       byId.set(item.id, {
         ...item,
-        calendarEventId: item.calendarEventId || existing?.calendarEventId || null
+        calendarSyncEnabled:
+          item.calendarSyncEnabled === undefined
+            ? existing?.calendarSyncEnabled
+            : item.calendarSyncEnabled,
+        calendarEventId: calendarSyncDisabled
+          ? null
+          : item.calendarEventId || existing?.calendarEventId || null
       });
-    } else if (!existing.calendarEventId && item.calendarEventId) {
+    } else if (
+      !existing.calendarEventId &&
+      item.calendarEventId &&
+      !(item.calendarSyncEnabled === false && existing.calendarSyncEnabled === false)
+    ) {
       byId.set(item.id, {
         ...existing,
+        calendarSyncEnabled:
+          existing.calendarSyncEnabled === undefined
+            ? item.calendarSyncEnabled
+            : existing.calendarSyncEnabled,
         calendarEventId: item.calendarEventId
+      });
+    } else if (
+      existing.calendarSyncEnabled === undefined &&
+      item.calendarSyncEnabled !== undefined
+    ) {
+      byId.set(item.id, {
+        ...existing,
+        calendarSyncEnabled: item.calendarSyncEnabled
       });
     }
   }
