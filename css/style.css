@@ -95,17 +95,14 @@ body {
   display: flex;
   justify-content: center;
   align-items: flex-start;
-  padding: 20px 14px;
+  padding: 0;
+  background: var(--bg-surface);
 }
 
 .app-shell {
   width: 100%;
-  max-width: 500px;
-  min-height: calc(100vh - 40px);
+  min-height: 100vh;
   background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-shell);
-  box-shadow: var(--shadow-shell);
   overflow: hidden;
   display: flex;
   flex-direction: column;
@@ -859,19 +856,6 @@ body {
 }
 
 @media (max-width: 520px) {
-  body {
-    padding: 0;
-    background: var(--bg-surface);
-  }
-
-  .app-shell {
-    max-width: 100%;
-    min-height: 100vh;
-    border: none;
-    border-radius: 0;
-    box-shadow: none;
-  }
-
   .app-header {
     padding: 9px 10px 7px;
   }
