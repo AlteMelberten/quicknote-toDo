@@ -4,21 +4,25 @@
   "main": "src/index.js",
   "compatibility_date": "2026-12-18",
   "compatibility_flags": ["nodejs_compat"],
+  "triggers": {
+    "crons": ["* * * * *"],
+  },
   "observability": {
     "enabled": true,
     "traces": {
-      "enabled": true
-    }
+      "enabled": true,
+    },
   },
   "kv_namespaces": [
     {
       "binding": "QUICKTASK_KV",
-      "id": "062940520a434291878a800961bd27c3"
-    }
+      "id": "062940520a434291878a800961bd27c3",
+    },
   ],
   "vars": {
     "GOOGLE_CLIENT_ID": "46297135810-bou1qocvbgnp23e1g2b0anfbpt8b4asn.apps.googleusercontent.com",
     "CALENDAR_ID": "primary",
-    "DEFAULT_EVENT_DURATION_MINUTES": "30"
-  }
+    "DEFAULT_EVENT_DURATION_MINUTES": "30",
+    "VAPID_PUBLIC_KEY": "BEjN7uRod8f3wFwSeRnGy7RanvsNy-AdRlAXHZoOAbLIY95KJB-Qe_nYw_MWoYvvN6rZyJ2JwZjCWfqLMjqrMY0",
+  },
 }

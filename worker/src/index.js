@@ -66,7 +66,7 @@ function isAllowedOrigin(origin, env) {
 function buildCorsHeaders(request, env) {
   const origin = request.headers.get('Origin');
   const headers = {
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
     'Access-Control-Allow-Headers': 'Authorization, Content-Type',
     'Access-Control-Max-Age': '86400',
     Vary: 'Origin'
@@ -114,6 +114,169 @@ async function verifyDeviceToken(request, env) {
   const record = await env.QUICKTASK_KV.get(`device:${hash}`, { type: 'json' });
   if (!record) return null;
   return { hash, record };
+}
+
+function encodeBase64Url(bytes) {
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+function decodeBase64Url(value) {
+  const base64 = value.replace(/-/g, '+').replace(/_/g, '/');
+  const binary = atob(base64 + '='.repeat((4 - base64.length % 4) % 4));
+  return Uint8Array.from(binary, (character) => character.charCodeAt(0));
+}
+
+function concatBytes(...arrays) {
+  const result = new Uint8Array(arrays.reduce((length, array) => length + array.length, 0));
+  let offset = 0;
+  for (const array of arrays) {
+    result.set(array, offset);
+    offset += array.length;
+  }
+  return result;
+}
+
+async function deriveHkdf(inputKey, salt, info, length) {
+  const key = await crypto.subtle.importKey('raw', inputKey, 'HKDF', false, ['deriveBits']);
+  return new Uint8Array(
+    await crypto.subtle.deriveBits(
+      { name: 'HKDF', hash: 'SHA-256', salt, info },
+      key,
+      length * 8
+    )
+  );
+}
+
+async function sendWebPush(subscription, payload, env) {
+  const endpoint = new URL(subscription.endpoint);
+  if (endpoint.protocol !== 'https:') {
+    throw new Error('Push-Endpunkt verwendet kein HTTPS');
+  }
+
+  const publicKey = decodeBase64Url(env.VAPID_PUBLIC_KEY);
+  const uaPublicKey = decodeBase64Url(subscription.keys.p256dh);
+  const authSecret = decodeBase64Url(subscription.keys.auth);
+  if (publicKey.length !== 65 || uaPublicKey.length !== 65 || authSecret.length !== 16) {
+    throw new Error('Ungültige Web-Push-Schlüssel');
+  }
+
+  const privateJwk = JSON.parse(env.VAPID_PRIVATE_JWK);
+  const signingKey = await crypto.subtle.importKey(
+    'jwk',
+    privateJwk,
+    { name: 'ECDSA', namedCurve: 'P-256' },
+    false,
+    ['sign']
+  );
+  const jwtHeader = encodeBase64Url(
+    new TextEncoder().encode(JSON.stringify({ typ: 'JWT', alg: 'ES256' }))
+  );
+  const jwtPayload = encodeBase64Url(
+    new TextEncoder().encode(
+      JSON.stringify({
+        aud: endpoint.origin,
+        exp: Math.floor(Date.now() / 1000) + 12 * 60 * 60,
+        sub: env.VAPID_SUBJECT
+      })
+    )
+  );
+  const unsignedJwt = `${jwtHeader}.${jwtPayload}`;
+  const signature = new Uint8Array(
+    await crypto.subtle.sign(
+      { name: 'ECDSA', hash: 'SHA-256' },
+      signingKey,
+      new TextEncoder().encode(unsignedJwt)
+    )
+  );
+  const vapidToken = `${unsignedJwt}.${encodeBase64Url(signature)}`;
+
+  const ephemeralKeys = await crypto.subtle.generateKey(
+    { name: 'ECDH', namedCurve: 'P-256' },
+    true,
+    ['deriveBits']
+  );
+  const ephemeralPublicKey = new Uint8Array(
+    await crypto.subtle.exportKey('raw', ephemeralKeys.publicKey)
+  );
+  const receiverPublicKey = await crypto.subtle.importKey(
+    'raw',
+    uaPublicKey,
+    { name: 'ECDH', namedCurve: 'P-256' },
+    false,
+    []
+  );
+  const sharedSecret = new Uint8Array(
+    await crypto.subtle.deriveBits(
+      { name: 'ECDH', public: receiverPublicKey },
+      ephemeralKeys.privateKey,
+      256
+    )
+  );
+
+  const keyInfo = concatBytes(
+    new TextEncoder().encode('WebPush: info\0'),
+    uaPublicKey,
+    ephemeralPublicKey
+  );
+  const inputKeyMaterial = await deriveHkdf(sharedSecret, authSecret, keyInfo, 32);
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const contentKey = await deriveHkdf(
+    inputKeyMaterial,
+    salt,
+    new TextEncoder().encode('Content-Encoding: aes128gcm\0'),
+    16
+  );
+  const nonce = await deriveHkdf(
+    inputKeyMaterial,
+    salt,
+    new TextEncoder().encode('Content-Encoding: nonce\0'),
+    12
+  );
+  const plaintext = concatBytes(
+    new TextEncoder().encode(JSON.stringify(payload)),
+    new Uint8Array([2])
+  );
+  if (plaintext.length > 3993) {
+    throw new Error('Push-Nachricht ist zu groß');
+  }
+  const aesKey = await crypto.subtle.importKey('raw', contentKey, 'AES-GCM', false, ['encrypt']);
+  const encrypted = new Uint8Array(
+    await crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv: nonce, tagLength: 128 },
+      aesKey,
+      plaintext
+    )
+  );
+  const recordSize = new Uint8Array([0, 0, 16, 0]);
+  const body = concatBytes(
+    salt,
+    recordSize,
+    new Uint8Array([ephemeralPublicKey.length]),
+    ephemeralPublicKey,
+    encrypted
+  );
+
+  return fetch(subscription.endpoint, {
+    method: 'POST',
+    headers: {
+      Authorization: `vapid t=${vapidToken}, k=${env.VAPID_PUBLIC_KEY}`,
+      'Content-Encoding': 'aes128gcm',
+      'Content-Type': 'application/octet-stream',
+      TTL: '86400',
+      Urgency: 'normal'
+    },
+    body
+  });
+}
+
+async function verifyPushDeviceToken(request, env) {
+  const token = extractBearerToken(request);
+  if (!token || !/^[a-f0-9]{64}$/i.test(token)) return null;
+  const hash = await sha256Hex(token);
+  const record = await env.QUICKTASK_KV.get(`push_device:${hash}`, { type: 'json' });
+  return record ? { hash, record } : null;
 }
 
 /* ============================================================================
@@ -707,6 +870,237 @@ async function handleSync(request, env) {
   );
 }
 
+function getVapidConfiguration(env) {
+  return Boolean(env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_JWK && env.VAPID_SUBJECT);
+}
+
+async function handlePushPublicKey(request, env) {
+  if (!getVapidConfiguration(env)) {
+    return jsonResponse({ error: 'Web Push ist auf dem Worker nicht konfiguriert' }, 503, request, env);
+  }
+  return jsonResponse({ publicKey: env.VAPID_PUBLIC_KEY }, 200, request, env);
+}
+
+async function handlePushDeviceRegistration(request, env) {
+  if (!getVapidConfiguration(env)) {
+    return jsonResponse({ error: 'Web Push ist auf dem Worker nicht konfiguriert' }, 503, request, env);
+  }
+
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({ error: 'Ungültiges JSON' }, 400, request, env);
+  }
+
+  const token = typeof body?.token === 'string' ? body.token : '';
+  const subscription = body?.subscription;
+  if (!/^[a-f0-9]{64}$/i.test(token) || !subscription || typeof subscription !== 'object') {
+    return jsonResponse({ error: 'Ungültige Geräte- oder Push-Daten' }, 400, request, env);
+  }
+
+  let endpoint;
+  let p256dh;
+  let auth;
+  try {
+    endpoint = new URL(subscription.endpoint);
+    p256dh = decodeBase64Url(subscription.keys?.p256dh || '');
+    auth = decodeBase64Url(subscription.keys?.auth || '');
+  } catch {
+    return jsonResponse({ error: 'Ungültiges Push-Abonnement' }, 400, request, env);
+  }
+  const allowedPushDomains = [
+    'fcm.googleapis.com',
+    'push.services.mozilla.com',
+    'push.apple.com',
+    'notify.windows.com',
+    'wns.windows.com'
+  ];
+  if (
+    endpoint.protocol !== 'https:' ||
+    endpoint.href.length > 2048 ||
+    endpoint.username ||
+    endpoint.password ||
+    (endpoint.port && endpoint.port !== '443') ||
+    !allowedPushDomains.some(
+      (domain) => endpoint.hostname === domain || endpoint.hostname.endsWith(`.${domain}`)
+    ) ||
+    p256dh.length !== 65 ||
+    auth.length !== 16
+  ) {
+    return jsonResponse({ error: 'Ungültiges Push-Abonnement' }, 400, request, env);
+  }
+
+  const hash = await sha256Hex(token);
+  const key = `push_device:${hash}`;
+  const existing = (await env.QUICKTASK_KV.get(key, { type: 'json' })) || {};
+  await env.QUICKTASK_KV.put(
+    key,
+    JSON.stringify({
+      ...existing,
+      subscription: {
+        endpoint: endpoint.href,
+        keys: {
+          p256dh: subscription.keys.p256dh,
+          auth: subscription.keys.auth
+        }
+      },
+      schedule: Array.isArray(existing.schedule) ? existing.schedule : [],
+      sentReminders: existing.sentReminders || {},
+      updatedAt: new Date().toISOString()
+    })
+  );
+  return jsonResponse({ registered: true }, 200, request, env);
+}
+
+async function handlePushScheduleUpdate(request, env) {
+  const auth = await verifyPushDeviceToken(request, env);
+  if (!auth) {
+    return jsonResponse({ error: 'Push-Gerät nicht registriert' }, 401, request, env);
+  }
+
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({ error: 'Ungültiges JSON' }, 400, request, env);
+  }
+  if (!Array.isArray(body?.schedule) || body.schedule.length > 2000) {
+    return jsonResponse({ error: 'Ungültiger Erinnerungsplan' }, 400, request, env);
+  }
+
+  const scheduleByKey = new Map();
+  for (const reminder of body.schedule) {
+    if (
+      !reminder ||
+      typeof reminder.key !== 'string' ||
+      reminder.key.length < 1 ||
+      reminder.key.length > 256 ||
+      typeof reminder.title !== 'string' ||
+      reminder.title.length < 1 ||
+      reminder.title.length > 256 ||
+      typeof reminder.body !== 'string' ||
+      reminder.body.length > 512 ||
+      !Number.isSafeInteger(reminder.triggerAt) ||
+      reminder.triggerAt < Date.now() - 30 * 60 * 1000
+    ) {
+      return jsonResponse({ error: 'Ungültiger Eintrag im Erinnerungsplan' }, 400, request, env);
+    }
+    scheduleByKey.set(reminder.key, {
+      key: reminder.key,
+      title: reminder.title,
+      body: reminder.body,
+      triggerAt: reminder.triggerAt,
+      silent: reminder.silent !== false
+    });
+  }
+
+  const cutoff = Date.now() - 30 * 86400000;
+  const sentReminders = Object.fromEntries(
+    Object.entries(auth.record.sentReminders || {}).filter(([, timestamp]) => timestamp > cutoff)
+  );
+  await env.QUICKTASK_KV.put(
+    `push_device:${auth.hash}`,
+    JSON.stringify({
+      ...auth.record,
+      schedule: Array.from(scheduleByKey.values()),
+      sentReminders,
+      updatedAt: new Date().toISOString()
+    })
+  );
+  return jsonResponse({ scheduled: scheduleByKey.size }, 200, request, env);
+}
+
+async function handlePushDeviceRemoval(request, env) {
+  const auth = await verifyPushDeviceToken(request, env);
+  if (!auth) {
+    return jsonResponse({ error: 'Push-Gerät nicht registriert' }, 401, request, env);
+  }
+  await env.QUICKTASK_KV.delete(`push_device:${auth.hash}`);
+  return jsonResponse({ removed: true }, 200, request, env);
+}
+
+async function dispatchDueReminders(env) {
+  if (!getVapidConfiguration(env)) return;
+
+  const now = Date.now();
+  const maxLatenessMs = 30 * 60 * 1000;
+  let cursor;
+  do {
+    const page = await env.QUICKTASK_KV.list({
+      prefix: 'push_device:',
+      ...(cursor ? { cursor } : {})
+    });
+
+    for (const listedKey of page.keys) {
+      const key = listedKey.name;
+      let record = await env.QUICKTASK_KV.get(key, { type: 'json' });
+      if (!record?.subscription || !Array.isArray(record.schedule)) continue;
+
+      const retainedSent = Object.fromEntries(
+        Object.entries(record.sentReminders || {}).filter(
+          ([, timestamp]) => timestamp > now - 30 * 86400000
+        )
+      );
+      record = { ...record, sentReminders: retainedSent };
+      let removeDevice = false;
+
+      for (const reminder of [...record.schedule]) {
+        if (reminder.triggerAt > now) continue;
+        if (
+          now - reminder.triggerAt > maxLatenessMs ||
+          record.sentReminders[reminder.key]
+        ) {
+          record.schedule = record.schedule.filter((entry) => entry.key !== reminder.key);
+          continue;
+        }
+
+        record.schedule = record.schedule.filter((entry) => entry.key !== reminder.key);
+        record.sentReminders[reminder.key] = now;
+        record.updatedAt = new Date().toISOString();
+        await env.QUICKTASK_KV.put(key, JSON.stringify(record));
+
+        try {
+          const response = await sendWebPush(
+            record.subscription,
+            {
+              title: reminder.title,
+              body: reminder.body,
+              tag: `quicktask-${reminder.key}`,
+              silent: reminder.silent
+            },
+            env
+          );
+          if (response.status === 404 || response.status === 410) {
+            await env.QUICKTASK_KV.delete(key);
+            removeDevice = true;
+            break;
+          }
+          if (!response.ok) {
+            throw new Error(`Push-Dienst antwortete mit HTTP ${response.status}`);
+          }
+        } catch (error) {
+          delete record.sentReminders[reminder.key];
+          record.schedule.push(reminder);
+          record.updatedAt = new Date().toISOString();
+          await env.QUICKTASK_KV.put(key, JSON.stringify(record));
+          logEvent('error', 'push_delivery_failed', {
+            status: error?.status || null,
+            message: error?.message || String(error)
+          });
+          break;
+        }
+      }
+
+      if (!removeDevice) {
+        await env.QUICKTASK_KV.put(key, JSON.stringify(record));
+      }
+    }
+
+    cursor = page.list_complete ? null : page.cursor;
+  } while (cursor);
+}
+
 export default {
   async fetch(request, env) {
     if (request.method === 'OPTIONS') {
@@ -749,6 +1143,22 @@ export default {
         return await handleSync(request, env);
       }
 
+      if (url.pathname === '/api/push/public-key' && request.method === 'GET') {
+        return await handlePushPublicKey(request, env);
+      }
+
+      if (url.pathname === '/api/push/device' && request.method === 'POST') {
+        return await handlePushDeviceRegistration(request, env);
+      }
+
+      if (url.pathname === '/api/push/schedule' && request.method === 'POST') {
+        return await handlePushScheduleUpdate(request, env);
+      }
+
+      if (url.pathname === '/api/push/device' && request.method === 'DELETE') {
+        return await handlePushDeviceRemoval(request, env);
+      }
+
       return jsonResponse({ error: 'Not found' }, 404, request, env);
     } catch (err) {
       logEvent('error', 'unhandled_worker_error', {
@@ -757,5 +1167,9 @@ export default {
       });
       return jsonResponse({ error: 'Interner Serverfehler' }, 500, request, env);
     }
+  },
+
+  async scheduled(_event, env) {
+    await dispatchDueReminders(env);
   }
 };

@@ -2,7 +2,7 @@
  * QuickTask — Hauptsteuerung, UI-Events & Keyboard-Shortcuts
  */
 
-import { isSyncConfigured } from "./config.js";
+import { CONFIG, isSyncConfigured } from "./config.js";
 import {
   parseTaskInput,
   computeNextOccurrence,
@@ -18,6 +18,12 @@ import {
   saveThemePreference,
   loadShowCompleted,
   saveShowCompleted,
+  loadReminderSettings,
+  saveReminderSettings,
+  loadFiredReminderKeys,
+  saveFiredReminderKeys,
+  loadPushDeviceToken,
+  savePushDeviceToken,
   initAuth,
   connectWorkerAccount,
   disconnectWorkerAccount,
@@ -38,6 +44,19 @@ const dom = {
   clearCompletedBtn: document.getElementById("clear-completed-btn"),
   emptyState: document.getElementById("empty-state"),
   themeToggle: document.getElementById("theme-toggle"),
+  soundToggle: document.getElementById("sound-toggle"),
+  settingsToggle: document.getElementById("settings-toggle"),
+  settingsDialog: document.getElementById("settings-dialog"),
+  closeSettingsBtn: document.getElementById("close-settings-btn"),
+  reminderAtDue: document.getElementById("reminder-at-due"),
+  reminderOffsetInputs: document.querySelectorAll("[data-reminder-offset]"),
+  customReminderEnabled: document.getElementById("custom-reminder-enabled"),
+  customReminderAmount: document.getElementById("custom-reminder-amount"),
+  customReminderUnit: document.getElementById("custom-reminder-unit"),
+  pushRemindersEnabled: document.getElementById("push-reminders-enabled"),
+  notificationPermissionStatus: document.getElementById("notification-permission-status"),
+  pushStatus: document.getElementById("push-status"),
+  enableNotificationsBtn: document.getElementById("enable-notifications-btn"),
   googleBtn: document.getElementById("google-status-btn"),
   googleDot: document.getElementById("google-status-dot"),
   googleLabel: document.getElementById("google-status-label"),
@@ -52,10 +71,17 @@ const dom = {
 let items = loadLocalItems();
 let tombstones = loadTombstones();
 let showCompleted = loadShowCompleted();
+let reminderSettings = loadReminderSettings();
+let firedReminderEntries = loadFiredReminderKeys();
 let currentAuthStatus = "local";
 let editingId = null;
 let waitingEditId = null;
 let toastTimer = null;
+let reminderTimer = null;
+let reminderAudioContext = null;
+let pushReady = false;
+let pushSetupInFlight = false;
+let applicationServerKeyPromise = null;
 
 /* ============================================================================
    Theme Management (Light / Dark)
@@ -96,6 +122,396 @@ function toggleTheme() {
   const next = currentEffective === "dark" ? "light" : "dark";
   saveThemePreference(next);
   applyTheme(next);
+}
+
+function updateSoundToggle() {
+  const enabled = reminderSettings.soundEnabled;
+  dom.soundToggle.setAttribute("aria-pressed", String(enabled));
+  dom.soundToggle.setAttribute(
+    "aria-label",
+    enabled ? "Akustische Erinnerung deaktivieren" : "Akustische Erinnerung aktivieren",
+  );
+  dom.soundToggle.title = enabled
+    ? "Akustische Erinnerung deaktivieren"
+    : "Akustische Erinnerung aktivieren";
+  dom.soundToggle.classList.toggle("is-sound-enabled", enabled);
+}
+
+function updateReminderSettingsFromDialog() {
+  const offsets = Array.from(dom.reminderOffsetInputs)
+    .filter((input) => input.checked)
+    .map((input) => Number(input.dataset.reminderOffset));
+  const amount = Number.parseInt(dom.customReminderAmount.value, 10);
+  reminderSettings = {
+    ...reminderSettings,
+    atDueTime: dom.reminderAtDue.checked,
+    offsetsMinutes: offsets,
+    customOffsetEnabled: dom.customReminderEnabled.checked,
+    customAmount: Number.isInteger(amount)
+      ? Math.min(365, Math.max(1, amount))
+      : 1,
+    customUnit: dom.customReminderUnit.value,
+    pushEnabled: dom.pushRemindersEnabled.checked,
+  };
+  dom.customReminderAmount.value = String(reminderSettings.customAmount);
+  dom.customReminderAmount.disabled = !reminderSettings.customOffsetEnabled;
+  dom.customReminderUnit.disabled = !reminderSettings.customOffsetEnabled;
+  saveReminderSettings(reminderSettings);
+  updateNotificationPermissionUI();
+  if (reminderSettings.pushEnabled) {
+    if (pushReady) {
+      syncPushScheduleInBackground();
+    } else {
+      void getApplicationServerKey().catch((error) => {
+        console.warn("Öffentlicher Push-Schlüssel konnte nicht geladen werden:", error);
+      });
+    }
+    if (
+      !pushReady &&
+      "Notification" in window &&
+      Notification.permission === "granted"
+    ) {
+      void setupPushDevice();
+    }
+  } else {
+    pushReady = false;
+    syncPushScheduleInBackground();
+  }
+}
+
+function initializeReminderSettingsDialog() {
+  dom.reminderAtDue.checked = reminderSettings.atDueTime;
+  for (const input of dom.reminderOffsetInputs) {
+    input.checked = reminderSettings.offsetsMinutes.includes(
+      Number(input.dataset.reminderOffset),
+    );
+  }
+  dom.customReminderEnabled.checked = reminderSettings.customOffsetEnabled;
+  dom.customReminderAmount.value = String(reminderSettings.customAmount);
+  dom.customReminderUnit.value = reminderSettings.customUnit;
+  dom.pushRemindersEnabled.checked = reminderSettings.pushEnabled;
+  dom.customReminderAmount.disabled = !reminderSettings.customOffsetEnabled;
+  dom.customReminderUnit.disabled = !reminderSettings.customOffsetEnabled;
+  updateSoundToggle();
+  updateNotificationPermissionUI();
+}
+
+function updateNotificationPermissionUI() {
+  if (!("Notification" in window)) {
+    dom.notificationPermissionStatus.textContent =
+      "Systembenachrichtigungen werden von diesem Browser nicht unterstützt.";
+    dom.pushStatus.textContent =
+      "Push-Erinnerungen werden von diesem Browser nicht unterstützt.";
+    dom.enableNotificationsBtn.hidden = true;
+    return;
+  }
+
+  if (Notification.permission === "granted") {
+    dom.notificationPermissionStatus.textContent =
+      "Systembenachrichtigungen sind aktiviert.";
+    dom.enableNotificationsBtn.hidden = !reminderSettings.pushEnabled || pushReady;
+    dom.enableNotificationsBtn.textContent = "Push-Verbindung einrichten";
+  } else if (Notification.permission === "denied") {
+    dom.notificationPermissionStatus.textContent =
+      "Benachrichtigungen sind im Browser blockiert. Erlaube sie in den Website-Einstellungen.";
+    dom.enableNotificationsBtn.textContent = "Benachrichtigungen erlauben / Push einrichten";
+    dom.enableNotificationsBtn.hidden = true;
+  } else {
+    dom.notificationPermissionStatus.textContent =
+      "Erlaube Systembenachrichtigungen, damit Erinnerungen als Pop-up erscheinen.";
+    dom.enableNotificationsBtn.textContent = "Benachrichtigungen erlauben / Push einrichten";
+    dom.enableNotificationsBtn.hidden = false;
+  }
+  dom.pushStatus.textContent = reminderSettings.pushEnabled
+    ? pushReady
+      ? "Push ist auf diesem Gerät aktiv."
+      : "Push ist ausgewählt, aber auf diesem Gerät noch nicht eingerichtet."
+    : "Push bei geschlossener App ist deaktiviert.";
+}
+
+async function requestNotificationPermission() {
+  if (!("Notification" in window)) {
+    updateNotificationPermissionUI();
+    return;
+  }
+  try {
+    await Notification.requestPermission();
+    updateNotificationPermissionUI();
+    if (Notification.permission === "granted") {
+      if (reminderSettings.pushEnabled) {
+        await setupPushDevice();
+      } else {
+        showToast("Systembenachrichtigungen aktiviert");
+      }
+    }
+  } catch (error) {
+    console.warn("Benachrichtigungsberechtigung konnte nicht angefragt werden:", error);
+    dom.notificationPermissionStatus.textContent =
+      "Die Benachrichtigungsberechtigung konnte nicht angefragt werden.";
+  }
+}
+
+function decodeApplicationServerKey(value) {
+  const base64 = value.replace(/-/g, "+").replace(/_/g, "/");
+  const binary = atob(base64 + "=".repeat((4 - base64.length % 4) % 4));
+  return Uint8Array.from(binary, (character) => character.charCodeAt(0));
+}
+
+function getApplicationServerKey() {
+  if (!applicationServerKeyPromise) {
+    applicationServerKeyPromise = fetch(`${CONFIG.WORKER_URL}/api/push/public-key`)
+      .then(async (response) => {
+        if (!response.ok) {
+          throw new Error(`VAPID-Schlüssel konnte nicht geladen werden (HTTP ${response.status})`);
+        }
+        const keyData = await response.json();
+        if (typeof keyData.publicKey !== "string" || !keyData.publicKey) {
+          throw new Error("Der Worker hat keinen gültigen öffentlichen Push-Schlüssel geliefert");
+        }
+        return decodeApplicationServerKey(keyData.publicKey);
+      })
+      .catch((error) => {
+        applicationServerKeyPromise = null;
+        throw error;
+      });
+  }
+  return applicationServerKeyPromise;
+}
+
+function getOrCreatePushToken() {
+  let token = loadPushDeviceToken();
+  if (token) return token;
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  token = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  savePushDeviceToken(token);
+  return token;
+}
+
+function buildPushReminderSchedule() {
+  const now = Date.now();
+  const maxLatenessMs = 30 * 60 * 1000;
+  const schedule = [];
+
+  for (const item of items) {
+    if (item.completed || !item.dueDate || !item.dueTime) continue;
+    const dueAt = new Date(`${item.dueDate}T${item.dueTime}:00`);
+    if (Number.isNaN(dueAt.getTime())) continue;
+
+    const [year, month, day] = item.dueDate.split("-");
+    for (const offsetMinutes of getReminderOffsets()) {
+      const triggerAt = dueAt.getTime() - offsetMinutes * 60 * 1000;
+      const key = `${item.id}|${item.dueDate}|${item.dueTime}|${offsetMinutes}`;
+      if (
+        triggerAt < now - maxLatenessMs ||
+        firedReminderEntries.some((entry) => entry.key === key)
+      ) continue;
+      const lead = offsetMinutes
+        ? `Termin in ${formatReminderLeadTime(offsetMinutes)} · `
+        : "Jetzt fällig · ";
+      schedule.push({
+        key,
+        title: `Erinnerung: ${item.title}`.slice(0, 256),
+        body: `${lead}${day}.${month}.${year} um ${item.dueTime} Uhr`,
+        triggerAt,
+        silent: !reminderSettings.soundEnabled,
+      });
+    }
+  }
+
+  return schedule;
+}
+
+async function syncPushReminderSchedule() {
+  const token = loadPushDeviceToken();
+  if (!token || !isSyncConfigured()) return;
+  const response = await fetch(`${CONFIG.WORKER_URL}/api/push/schedule`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      schedule: reminderSettings.pushEnabled ? buildPushReminderSchedule() : [],
+    }),
+  });
+  if (!response.ok) {
+    throw new Error(`Push-Zeitplan konnte nicht gespeichert werden (HTTP ${response.status})`);
+  }
+}
+
+function syncPushScheduleInBackground() {
+  void syncPushReminderSchedule().catch((error) => {
+    console.warn("Push-Zeitplan konnte nicht synchronisiert werden:", error);
+    if (reminderSettings.pushEnabled) {
+      pushReady = false;
+      updateNotificationPermissionUI();
+      dom.pushStatus.textContent = "Push-Synchronisierung fehlgeschlagen. Verbindung bitte erneut einrichten.";
+    }
+  });
+}
+
+async function setupPushDevice() {
+  if (!reminderSettings.pushEnabled || pushSetupInFlight) return;
+  if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
+    pushReady = false;
+    dom.enableNotificationsBtn.hidden = true;
+    dom.pushStatus.textContent = "Push wird von diesem Browser nicht unterstützt.";
+    return;
+  }
+  if (!("Notification" in window) || Notification.permission !== "granted") {
+    pushReady = false;
+    updateNotificationPermissionUI();
+    return;
+  }
+
+  pushSetupInFlight = true;
+  try {
+    const registration = await navigator.serviceWorker.ready;
+    let subscription = await registration.pushManager.getSubscription();
+    if (!subscription) {
+      subscription = await registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: await getApplicationServerKey(),
+      });
+    }
+
+    const token = getOrCreatePushToken();
+    const response = await fetch(`${CONFIG.WORKER_URL}/api/push/device`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token, subscription: subscription.toJSON() }),
+    });
+    if (!response.ok) {
+      throw new Error(`Push-Gerät konnte nicht registriert werden (HTTP ${response.status})`);
+    }
+
+    pushReady = true;
+    updateNotificationPermissionUI();
+    await syncPushReminderSchedule();
+    showToast("Push-Erinnerungen auf diesem Gerät aktiviert");
+  } catch (error) {
+    pushReady = false;
+    updateNotificationPermissionUI();
+    dom.pushStatus.textContent = `Push konnte nicht eingerichtet werden: ${error.message}`;
+    console.error("Push-Einrichtung fehlgeschlagen:", error);
+  } finally {
+    pushSetupInFlight = false;
+  }
+}
+
+function unlockReminderAudio() {
+  const AudioContextConstructor = window.AudioContext || window.webkitAudioContext;
+  if (!AudioContextConstructor) return;
+  try {
+    reminderAudioContext ||= new AudioContextConstructor();
+    reminderAudioContext.resume().catch((error) => {
+      console.warn("Akustische Erinnerung konnte nicht aktiviert werden:", error);
+    });
+  } catch (error) {
+    console.warn("Akustische Erinnerung wird von diesem Browser nicht unterstützt:", error);
+  }
+}
+
+function playReminderPing() {
+  if (!reminderSettings.soundEnabled || !reminderAudioContext ||
+      reminderAudioContext.state !== "running") return;
+  const oscillator = reminderAudioContext.createOscillator();
+  const gain = reminderAudioContext.createGain();
+  const now = reminderAudioContext.currentTime;
+  oscillator.frequency.value = 880;
+  gain.gain.setValueAtTime(0.0001, now);
+  gain.gain.exponentialRampToValueAtTime(0.12, now + 0.015);
+  gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
+  oscillator.connect(gain);
+  gain.connect(reminderAudioContext.destination);
+  oscillator.start(now);
+  oscillator.stop(now + 0.23);
+}
+
+function getReminderOffsets() {
+  const offsets = reminderSettings.atDueTime ? [0] : [];
+  offsets.push(...reminderSettings.offsetsMinutes);
+  if (reminderSettings.customOffsetEnabled) {
+    const unitMinutes = {
+      minutes: 1,
+      hours: 60,
+      days: 1440,
+    };
+    offsets.push(reminderSettings.customAmount * unitMinutes[reminderSettings.customUnit]);
+  }
+  return [...new Set(offsets)];
+}
+
+function formatReminderLeadTime(minutes) {
+  if (minutes % 1440 === 0) {
+    const days = minutes / 1440;
+    return `${days} ${days === 1 ? "Tag" : "Tage"}`;
+  }
+  if (minutes % 60 === 0) {
+    const hours = minutes / 60;
+    return `${hours} ${hours === 1 ? "Stunde" : "Stunden"}`;
+  }
+  return `${minutes} ${minutes === 1 ? "Minute" : "Minuten"}`;
+}
+
+async function showReminderNotification(item, offsetMinutes) {
+  const [year, month, day] = item.dueDate.split("-");
+  const title = `Erinnerung: ${item.title}`;
+  const body = offsetMinutes
+    ? `Termin in ${formatReminderLeadTime(offsetMinutes)} · ${day}.${month}.${year} um ${item.dueTime} Uhr`
+    : `Jetzt fällig · ${day}.${month}.${year} um ${item.dueTime} Uhr`;
+  const options = {
+    body,
+    icon: "./icons/icon-192.png",
+    tag: `quicktask-${item.id}-${item.dueDate}-${item.dueTime}-${offsetMinutes}`,
+    data: { url: "./" },
+    silent: true,
+  };
+
+  try {
+    const registration = await navigator.serviceWorker?.getRegistration();
+    if (registration?.showNotification) {
+      await registration.showNotification(title, options);
+    } else {
+      new Notification(title, options);
+    }
+  } catch (error) {
+    console.warn("Systembenachrichtigung konnte nicht angezeigt werden:", error);
+    showToast(`Erinnerung: ${item.title}`);
+  }
+}
+
+function checkDueReminders() {
+  if (pushReady) return;
+  if (!("Notification" in window) || Notification.permission !== "granted") return;
+  const now = Date.now();
+  const maxLatenessMs = 5 * 60 * 1000;
+  let changed = false;
+
+  for (const item of items) {
+    if (item.completed || !item.dueDate || !item.dueTime) continue;
+    const dueAt = new Date(`${item.dueDate}T${item.dueTime}:00`);
+    if (Number.isNaN(dueAt.getTime())) continue;
+
+    for (const offsetMinutes of getReminderOffsets()) {
+      const triggerAt = dueAt.getTime() - offsetMinutes * 60 * 1000;
+      if (now < triggerAt || now - triggerAt > maxLatenessMs) continue;
+
+      const key = `${item.id}|${item.dueDate}|${item.dueTime}|${offsetMinutes}`;
+      if (firedReminderEntries.some((entry) => entry.key === key)) continue;
+      firedReminderEntries.push({ key, timestamp: now });
+      changed = true;
+      void showReminderNotification(item, offsetMinutes);
+      playReminderPing();
+    }
+  }
+
+  if (changed) {
+    firedReminderEntries = firedReminderEntries.filter(
+      (entry) => now - entry.timestamp <= 30 * 86400000,
+    );
+    saveFiredReminderKeys(firedReminderEntries);
+  }
 }
 
 /* ============================================================================
@@ -193,6 +609,7 @@ function persistAndSync() {
   saveLocalItems(items);
   saveTombstones(tombstones);
   scheduleSync();
+  syncPushScheduleInBackground();
 }
 
 function addItemFromInput(rawText) {
@@ -824,6 +1241,49 @@ function bindEvents() {
   dom.clearCompletedBtn.addEventListener("click", clearCompletedItems);
   dom.themeToggle.addEventListener("click", toggleTheme);
   dom.googleBtn.addEventListener("click", handleStatusButtonClick);
+  dom.soundToggle.addEventListener("click", () => {
+    reminderSettings.soundEnabled = !reminderSettings.soundEnabled;
+    saveReminderSettings(reminderSettings);
+    updateSoundToggle();
+    if (reminderSettings.soundEnabled) {
+      unlockReminderAudio();
+      showToast("Akustische Erinnerung aktiviert");
+    } else {
+      showToast("Akustische Erinnerung deaktiviert");
+    }
+    syncPushScheduleInBackground();
+  });
+
+  dom.settingsToggle.addEventListener("click", () => {
+    initializeReminderSettingsDialog();
+    if (typeof dom.settingsDialog.showModal === "function") {
+      dom.settingsDialog.showModal();
+    } else {
+      dom.settingsDialog.setAttribute("open", "");
+    }
+  });
+
+  dom.closeSettingsBtn.addEventListener("click", () => dom.settingsDialog.close());
+  dom.settingsDialog.addEventListener("click", (e) => {
+    if (e.target === dom.settingsDialog) dom.settingsDialog.close();
+  });
+
+  dom.settingsDialog.addEventListener("change", (e) => {
+    if (
+      e.target === dom.reminderAtDue ||
+      e.target === dom.customReminderEnabled ||
+      e.target === dom.customReminderAmount ||
+      e.target === dom.customReminderUnit ||
+      e.target === dom.pushRemindersEnabled ||
+      Array.from(dom.reminderOffsetInputs).includes(e.target)
+    ) {
+      updateReminderSettingsFromDialog();
+    }
+  });
+  dom.enableNotificationsBtn.addEventListener("click", requestNotificationPermission);
+  document.addEventListener("pointerdown", () => {
+    if (reminderSettings.soundEnabled) unlockReminderAudio();
+  }, { once: true });
 
   if (dom.closeDialogBtn && dom.setupDialog) {
     dom.closeDialogBtn.addEventListener("click", () => dom.setupDialog.close());
@@ -881,6 +1341,9 @@ function bindEvents() {
         applyTheme("system");
       }
     });
+
+  document.addEventListener("visibilitychange", checkDueReminders);
+  window.addEventListener("focus", checkDueReminders);
 }
 
 /* ============================================================================
@@ -897,16 +1360,28 @@ function registerServiceWorker() {
 
 function init() {
   applyTheme(loadThemePreference());
+  initializeReminderSettingsDialog();
   renderList();
   bindEvents();
   resizeQuickInput();
   registerServiceWorker();
+  checkDueReminders();
+  clearInterval(reminderTimer);
+  reminderTimer = setInterval(checkDueReminders, 15000);
+  if (
+    reminderSettings.pushEnabled &&
+    "Notification" in window &&
+    Notification.permission === "granted"
+  ) {
+    void setupPushDevice();
+  }
 
   initAuth({
     onStatusChange: updateAuthUI,
     onSyncComplete: (mergedItems, meta = {}) => {
       items = mergedItems;
       renderList();
+      syncPushScheduleInBackground();
       if (meta.googleNeedsReconnect) {
         showToast(
           "Google-Kalender-Token abgelaufen — oben „Kalender erneuern“ klicken",

@@ -13,6 +13,9 @@ import { CONFIG, isSyncConfigured } from './config.js';
 const STORAGE_KEYS = {
   ITEMS: 'quicktask_items_v1',
   TOMBSTONES: 'quicktask_deleted_v1',
+  REMINDER_SETTINGS: 'quicktask_reminder_settings_v1',
+  FIRED_REMINDERS: 'quicktask_fired_reminders_v1',
+  PUSH_DEVICE_TOKEN: 'quicktask_push_device_token_v1',
   THEME: 'quicktask_theme_v1',
   SHOW_COMPLETED: 'quicktask_show_completed_v1',
   DEVICE_TOKEN: 'quicktask_worker_token_v1',
@@ -83,6 +86,78 @@ export function loadShowCompleted() {
 
 export function saveShowCompleted(show) {
   localStorage.setItem(STORAGE_KEYS.SHOW_COMPLETED, String(Boolean(show)));
+}
+
+const DEFAULT_REMINDER_SETTINGS = {
+  atDueTime: true,
+  offsetsMinutes: [],
+  customOffsetEnabled: false,
+  customAmount: 1,
+  customUnit: 'hours',
+  soundEnabled: false,
+  pushEnabled: false
+};
+
+export function loadReminderSettings() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.REMINDER_SETTINGS);
+    const saved = raw ? JSON.parse(raw) : {};
+    if (!saved || typeof saved !== 'object' || Array.isArray(saved)) {
+      return { ...DEFAULT_REMINDER_SETTINGS };
+    }
+
+    return {
+      ...DEFAULT_REMINDER_SETTINGS,
+      atDueTime: saved.atDueTime !== false,
+      offsetsMinutes: Array.isArray(saved.offsetsMinutes)
+        ? saved.offsetsMinutes.filter((value) => [60, 360, 1440].includes(value))
+        : [],
+      customOffsetEnabled: saved.customOffsetEnabled === true,
+      customAmount: Number.isInteger(saved.customAmount)
+        ? Math.min(365, Math.max(1, saved.customAmount))
+        : 1,
+      customUnit: ['minutes', 'hours', 'days'].includes(saved.customUnit)
+        ? saved.customUnit
+        : 'hours',
+      soundEnabled: saved.soundEnabled === true,
+      pushEnabled: saved.pushEnabled === true
+    };
+  } catch {
+    return { ...DEFAULT_REMINDER_SETTINGS };
+  }
+}
+
+export function saveReminderSettings(settings) {
+  localStorage.setItem(STORAGE_KEYS.REMINDER_SETTINGS, JSON.stringify(settings));
+}
+
+export function loadFiredReminderKeys() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.FIRED_REMINDERS);
+    const parsed = raw ? JSON.parse(raw) : [];
+    const cutoff = Date.now() - 30 * 86400000;
+    return Array.isArray(parsed)
+      ? parsed.filter((entry) => entry && Number.isFinite(entry.timestamp) && entry.timestamp > cutoff)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveFiredReminderKeys(entries) {
+  localStorage.setItem(STORAGE_KEYS.FIRED_REMINDERS, JSON.stringify(entries));
+}
+
+export function loadPushDeviceToken() {
+  return localStorage.getItem(STORAGE_KEYS.PUSH_DEVICE_TOKEN) || null;
+}
+
+export function savePushDeviceToken(token) {
+  if (token) {
+    localStorage.setItem(STORAGE_KEYS.PUSH_DEVICE_TOKEN, token);
+  } else {
+    localStorage.removeItem(STORAGE_KEYS.PUSH_DEVICE_TOKEN);
+  }
 }
 
 function loadDeviceToken() {

@@ -217,6 +217,22 @@ body {
   color: var(--text-primary);
 }
 
+.icon-btn[aria-pressed="true"] {
+  color: var(--accent-strong);
+}
+
+.icon-btn .icon-bell-on {
+  display: none;
+}
+
+.icon-btn.is-sound-enabled .icon-bell-on {
+  display: block;
+}
+
+.icon-btn.is-sound-enabled .icon-bell-off {
+  display: none;
+}
+
 /* Theme Icon Visibility */
 .icon-sun {
   display: none;
@@ -830,6 +846,96 @@ body {
   background: var(--badge-overdue-bg);
   color: var(--badge-overdue-fg);
   border-color: transparent;
+}
+
+.settings-dialog {
+  max-width: 460px;
+}
+
+.settings-description {
+  margin: 0 0 12px;
+  color: var(--text-secondary);
+}
+
+.settings-options {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 11px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 9px;
+  background: var(--bg-input);
+}
+
+.setting-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 22px;
+  cursor: pointer;
+}
+
+.setting-check input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent-strong);
+  flex-shrink: 0;
+}
+
+.custom-reminder {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.push-privacy-note {
+  margin: 0;
+  font-size: 11.5px;
+}
+
+.custom-reminder-controls {
+  display: flex;
+  gap: 6px;
+}
+
+.custom-reminder-controls input,
+.custom-reminder-controls select {
+  min-height: 30px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font: inherit;
+  padding: 3px 7px;
+}
+
+.custom-reminder-controls input {
+  width: 66px;
+}
+
+.custom-reminder-controls select {
+  max-width: 120px;
+}
+
+.custom-reminder-controls :disabled {
+  opacity: 0.55;
+}
+
+.notification-permission {
+  margin-top: 12px;
+}
+
+.notification-permission .dialog-note {
+  margin: 0 0 8px;
+}
+
+.notification-permission .dialog-btn[hidden] {
+  display: none;
 }
 
 /* Toast */

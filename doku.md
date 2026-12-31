@@ -101,6 +101,8 @@ Jeder Eintrag wird als JSON-Objekt mit folgenden Feldern verwaltet:
 
 - **Layout:** Zentrierte Sticky-Note-Ansicht (`max-width: 500px`) mit gelber Akzentleiste, responsiv ab `320px` bis Desktop.
 - **Themes:** Unterstützt `light`, `dark` und `system` (folgt `prefers-color-scheme`). Der Theme-Button im Header wechselt zwischen hellem und dunklem Design und passt auch das `<meta name="theme-color">`-Tag dynamisch an.
+- **Erinnerungen:** Über das Zahnrad im Header lassen sich Pop-up-Erinnerungen zum Termin sowie 1 Stunde, 6 Stunden, 1 Tag oder eine eigene Zeitspanne vorher auswählen. Sie gelten für offene Einträge mit Datum und Uhrzeit. Der Glocken-Button steuert den akustischen Ping.
+- **Push bei geschlossener App:** Die Option „Auch bei geschlossener App (Push)“ plant Erinnerungen über den Cloudflare Worker. Dazu müssen Systembenachrichtigungen erlaubt und Push auf jedem Gerät einmal eingerichtet werden. Der Worker prüft den Erinnerungsplan im Minutenintervall; das Betriebssystem kann Pop-ups trotzdem durch seine Benachrichtigungs- oder Energiespareinstellungen unterdrücken.
 - **Tastaturkürzel:**
   - **Beim App-Start:** Das Eingabefeld erhält automatisch den Fokus.
   - `/` oder `Alt + N` (außerhalb aktiver Eingabefelder): Fokussiert das Schnelleingabe-Feld.
@@ -118,11 +120,15 @@ Jeder Eintrag wird als JSON-Objekt mit folgenden Feldern verwaltet:
 - `quicktask_deleted_v1`: Tombstones gelöschter Einträge (`id -> ISO-Zeitstempel`), automatisch bereinigt nach **30 Tagen**
 - `quicktask_theme_v1`: Gewähltes Theme (`light`, `dark` oder `system`)
 - `quicktask_show_completed_v1`: Sichtbarkeitsstatus des Bereichs „Erledigt“
+- `quicktask_reminder_settings_v1`: lokale Auswahl der Erinnerungszeitpunkte und des akustischen Pings
+- `quicktask_fired_reminders_v1`: verhindert doppelte Erinnerungen; Einträge werden nach 30 Tagen verworfen
+- `quicktask_push_device_token_v1`: zufälliges Geräte-Token für Push, unabhängig von Google Sync
 
 #### PWA & Service Worker (`sw.js`)
 - Registriert den Cache `quicktask-shell-v1` für alle lokalen App-Assets (`index.html`, `manifest.json`, `css/style.css`, alle JS-Module unter `js/` sowie die Icons).
 - Verwendet eine **Stale-While-Revalidate**-Strategie für Same-Origin-GET-Anfragen, sodass die App offline sofort startet und Updates im Hintergrund lädt.
 - Externe Anfragen (z. B. Google-APIs und Auth-Endpunkte) werden nicht gecacht.
+- Push-Ereignisse wecken den Service Worker, der die Systembenachrichtigung anzeigt; der Push-Klick öffnet bzw. fokussiert QuickTask.
 - Über `manifest.json` (`display: "standalone"`) lässt sich QuickTask unter Windows (Chrome/Edge) und Android wie eine native App installieren.
 
 #### QuickTask als Web-App installieren
@@ -160,6 +166,20 @@ QuickTask funktioniert vollständig ohne Google-Konto. Ist in `js/config.js` ein
 #### Cloudflare-Worker-Sync
 
 Regelmäßige Hintergrund- und Fokus-Aktualisierungen verwenden einen schreibgeschützten `GET /api/sync`. Änderungen und manuell ausgelöste Uploads verwenden weiterhin `POST /api/sync`. Dadurch schreibt ein Gerät beim bloßen Abruf keine möglicherweise veraltete KV-Kopie zurück.
+
+#### Web Push für geschlossene Apps
+
+Der Worker verwaltet Push-Abonnements und Erinnerungspläne getrennt von Google OAuth. Eine Cron-Ausführung prüft sie jede Minute und sendet verschlüsselte Web-Push-Nachrichten. Die Geräte-Tokens werden gehasht in KV gespeichert; der private VAPID-Schlüssel bleibt ein Cloudflare Worker Secret. Der Worker verarbeitet Push-Endpunkte der Browseranbieter Google, Mozilla, Apple und Microsoft. Für Push werden Titel und Termintext bis zur Erinnerung in der privaten Cloudflare-KV gespeichert.
+
+Einmalige Einrichtung nach dem Checkout:
+
+1. Im Ordner `worker` `node scripts/generate-vapid-keys.js` ausführen. Das Skript gibt einen öffentlichen Schlüssel und einen privaten JWK aus. Den privaten JWK nicht committen oder weitergeben.
+2. Den Wert `VAPID_PUBLIC_KEY` aus der Ausgabe in `worker/wrangler.jsonc` bei `vars` eintragen. Der öffentliche Schlüssel darf dort stehen.
+3. Im Ordner `worker` `npx wrangler secret put VAPID_PRIVATE_JWK` ausführen und den vollständigen privaten JWK als Secret einfügen. Danach `npx wrangler secret put VAPID_SUBJECT` ausführen und eine erreichbare Kontaktadresse im Format `mailto:adresse@example.de` eintragen.
+4. Mit `npm run deploy` den Worker samt Cron-Trigger veröffentlichen.
+5. In QuickTask auf jedem Gerät in den Einstellungen „Auch bei geschlossener App (Push)“ aktivieren und bei Bedarf auf „Push-Verbindung einrichten“ klicken. Die Berechtigung und das Push-Abonnement sind je Browser/Gerät separat.
+
+Für neue Termine oder Änderungen muss das Gerät online sein, damit sein Zeitplan zum Worker übertragen wird. Push-Zustellung und genauer Zeitpunkt hängen außerdem vom Push-Dienst und den Einstellungen des Betriebssystems ab. Der Cron-Trigger arbeitet im Minutenintervall; eine sekundengenaue Zustellung ist nicht zugesichert. Der Worker kann eine Änderung, die nur offline lokal gespeichert wurde, erst nach der nächsten Online-Synchronisierung berücksichtigen.
 
 #### Google Drive Sync (`js/storage.js`)
 - Speichert und lädt die Datei `quicktask_data.json` im geschützten `appDataFolder` von Google Drive (nicht im regulären Drive-Verzeichnis sichtbar).
