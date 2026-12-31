@@ -874,3 +874,7 @@ body {
   outline: 2px solid var(--border-focus);
   outline-offset: 2px;
 }
+
+.quick-input:focus-visible {
+  outline: none;
+}
