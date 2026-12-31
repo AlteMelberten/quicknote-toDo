@@ -245,7 +245,10 @@ export function parseTaskInput(rawInput, now = new Date()) {
     dateSource = 'inferred';
   }
 
-  const title = working.replace(/\s+/g, ' ').trim();
+  const title = working
+    .replace(/\r\n?/g, '\n')
+    .replace(/[^\S\n]+/g, ' ')
+    .trim();
 
   return {
     title,

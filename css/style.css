@@ -263,15 +263,21 @@ body {
 }
 
 .quick-input {
+  display: block;
   flex: 1;
   min-width: 0;
+  min-height: 32px;
   border: none;
   background: transparent;
   color: var(--text-primary);
   font-family: inherit;
   font-size: 14px;
   padding: 6px 2px;
+  line-height: 1.45;
   outline: none;
+  resize: none;
+  overflow: hidden;
+  overflow-wrap: anywhere;
 }
 
 .quick-input::placeholder {
@@ -445,6 +451,7 @@ body {
 
 .task-title {
   word-break: break-word;
+  white-space: pre-wrap;
   cursor: text;
   padding: 1px 2px;
   border-radius: 4px;
@@ -460,7 +467,9 @@ body {
 }
 
 .task-inline-input {
+  display: block;
   width: 100%;
+  min-height: 32px;
   font-family: inherit;
   font-size: 14px;
   color: var(--text-primary);
@@ -468,7 +477,11 @@ body {
   border: 1.5px solid var(--border-focus);
   border-radius: 6px;
   padding: 3px 7px;
+  line-height: 1.45;
   outline: none;
+  resize: none;
+  overflow: hidden;
+  overflow-wrap: anywhere;
 }
 
 /* Metadata Badges */

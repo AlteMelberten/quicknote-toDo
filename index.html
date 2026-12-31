@@ -61,15 +61,15 @@
     <main class="app-main">
       <section class="composer" aria-label="Schnelleingabe">
         <form id="quick-add-form" class="quick-form" autocomplete="off">
-          <input
-            type="text"
+          <textarea
             id="quick-input"
             class="quick-input"
+            rows="1"
             placeholder="Notiz oder Aufgabe… z. B. Arzt morgen 10:30 !jährlich #wartet"
             aria-label="Neue Notiz oder Aufgabe eingeben"
             autofocus
-          >
-          <button type="submit" class="add-btn" aria-label="Eintrag hinzufügen" title="Hinzufügen (Enter)">
+          ></textarea>
+          <button type="submit" class="add-btn" aria-label="Eintrag hinzufügen" title="Hinzufügen (Strg+Enter)">
             <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
               <path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
             </svg>

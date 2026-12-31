@@ -172,8 +172,17 @@ function renderParserPreview(rawValue) {
     );
   }
 
-  dom.preview.innerHTML = `${chips.join("")}<span class="preview-hint">Enter ↵</span>`;
+  dom.preview.innerHTML = `${chips.join("")}<span class="preview-hint">Strg+Enter ↵</span>`;
   dom.preview.hidden = false;
+}
+
+function resizeQuickInput() {
+  resizeTextarea(dom.input);
+}
+
+function resizeTextarea(textarea) {
+  textarea.style.height = "auto";
+  textarea.style.height = `${textarea.scrollHeight}px`;
 }
 
 /* ============================================================================
@@ -214,6 +223,7 @@ function addItemFromInput(rawText) {
 
   items.unshift(newItem);
   dom.input.value = "";
+  resizeQuickInput();
   renderParserPreview("");
   renderList();
   persistAndSync();
@@ -480,15 +490,15 @@ function createItemElement(item) {
   body.className = "task-body";
 
   if (editingId === item.id) {
-    const editInput = document.createElement("input");
-    editInput.type = "text";
+    const editInput = document.createElement("textarea");
+    editInput.rows = 1;
     editInput.className = "task-inline-input";
     editInput.value = reconstructRawText(item);
     editInput.setAttribute("aria-label", "Eintrag bearbeiten");
 
     let handled = false;
     editInput.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") {
+      if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
         e.preventDefault();
         handled = true;
         saveInlineEdit(item.id, editInput.value);
@@ -499,6 +509,7 @@ function createItemElement(item) {
         renderList();
       }
     });
+    editInput.addEventListener("input", () => resizeTextarea(editInput));
     editInput.addEventListener("blur", () => {
       if (!handled) {
         saveInlineEdit(item.id, editInput.value);
@@ -508,6 +519,7 @@ function createItemElement(item) {
     body.appendChild(editInput);
     requestAnimationFrame(() => {
       editInput.focus();
+      resizeTextarea(editInput);
       editInput.setSelectionRange(
         editInput.value.length,
         editInput.value.length,
@@ -788,13 +800,18 @@ function bindEvents() {
   });
 
   dom.input.addEventListener("input", () => {
+    resizeQuickInput();
     renderParserPreview(dom.input.value);
   });
 
   dom.input.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && dom.input.value) {
       dom.input.value = "";
+      resizeQuickInput();
       renderParserPreview("");
+    } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      dom.form.requestSubmit();
     }
   });
 
@@ -882,6 +899,7 @@ function init() {
   applyTheme(loadThemePreference());
   renderList();
   bindEvents();
+  resizeQuickInput();
   registerServiceWorker();
 
   initAuth({

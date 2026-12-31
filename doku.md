@@ -35,6 +35,8 @@ quicknote-toDo/
 
 Beim Tippen in das Eingabefeld (`#quick-input`) zerlegt `parseTaskInput()` den Rohtext in Echtzeit in einen bereinigten Titel und optionale Metadaten. Eine Live-Vorschau (`#parser-preview`) zeigt erkannte Bestandteile als Chips unterhalb des Eingabefelds an, sobald mindestens ein Datum, eine Uhrzeit oder eine Wiederholung erkannt wurde.
 
+Das mehrzeilige Eingabefeld wächst beim Tippen automatisch mit; `Enter` fügt einen Zeilenumbruch ein und `Strg+Enter` fügt den Eintrag hinzu.
+
 Enthält ein Text keine zeitlichen Metadaten (z. B. `Milch kaufen`), wird der Eintrag als reine **Kurznotiz** gespeichert.
 
 #### Unterstützte Eingabemuster
@@ -90,7 +92,7 @@ Jeder Eintrag wird als JSON-Objekt mit folgenden Feldern verwaltet:
 - **Wiederkehrende Aufgaben:** Beim Abhaken bleibt die Aufgabe aktiv; `computeNextOccurrence()` berechnet stattdessen direkt das nächste Fälligkeitsdatum (ausgehend vom aktuellen `dueDate` bzw. ab heute, falls der Termin bereits in der Vergangenheit liegt). Monats- und Jahreswechsel berücksichtigen unterschiedliche Monatslängen (z. B. `31.` → `30.`/`28.`). Ein Toast informiert über den neuen Termin.
 
 #### Inline-Bearbeitung & Löschen
-- **Bearbeiten:** Ein Klick auf den Titel (oder `Enter` / `F2` bei fokussiertem Titel) öffnet ein Inline-Eingabefeld. Der vorhandene Eintrag wird dazu wieder als editierbarer Rohtext zusammengesetzt (`Titel TT.MM.JJJJ HH:MM !wiederholung`). Bestätigen mit `Enter` oder Fokusverlust (`blur`) parst die Eingabe neu und aktualisiert alle Metadaten; `Escape` verwirft die Änderung.
+- **Bearbeiten:** Ein Klick auf den Titel (oder `Enter` / `F2` bei fokussiertem Titel) öffnet ein mitwachsendes mehrzeiliges Inline-Textfeld. Der vorhandene Eintrag wird dazu wieder als editierbarer Rohtext zusammengesetzt (`Titel TT.MM.JJJJ HH:MM !wiederholung`). `Enter` fügt einen Zeilenumbruch ein; Bestätigen mit `Strg+Enter` oder Fokusverlust (`blur`) parst die Eingabe neu und aktualisiert alle Metadaten; `Escape` verwirft die Änderung.
 - **Löschen:** Der Löschen-Button entfernt den Eintrag aus der Liste, legt einen Tombstone-Zeitstempel an und löscht ggf. das verknüpfte Google-Calendar-Ereignis.
 
 ---
@@ -103,6 +105,7 @@ Jeder Eintrag wird als JSON-Objekt mit folgenden Feldern verwaltet:
   - **Beim App-Start:** Das Eingabefeld erhält automatisch den Fokus.
   - `/` oder `Alt + N` (außerhalb aktiver Eingabefelder): Fokussiert das Schnelleingabe-Feld.
   - `Strg + Shift + D`: Schaltet zwischen hellem und dunklem Design um.
+  - `Strg + Enter` im Schnelleingabe-Feld: Fügt den Eintrag hinzu.
   - `Escape` im Eingabefeld: Leert die aktuelle Eingabe und schließt die Parser-Vorschau.
   - `Enter` / `F2` auf einem fokussierten Aufgabentitel: Startet die Inline-Bearbeitung.
 
