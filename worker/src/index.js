@@ -1008,7 +1008,39 @@ async function handlePushScheduleUpdate(request, env) {
       updatedAt: new Date().toISOString()
     })
   );
+  logEvent('info', 'push_schedule_updated', { scheduledCount: scheduleByKey.size });
   return jsonResponse({ scheduled: scheduleByKey.size }, 200, request, env);
+}
+
+async function handlePushTest(request, env) {
+  const auth = await verifyPushDeviceToken(request, env);
+  if (!auth) {
+    return jsonResponse({ error: 'Push-Gerät nicht registriert' }, 401, request, env);
+  }
+  if (!getVapidConfiguration(env)) {
+    return jsonResponse({ error: 'Web Push ist auf dem Worker nicht konfiguriert' }, 503, request, env);
+  }
+
+  const response = await sendWebPush(
+    auth.record.subscription,
+    {
+      title: 'QuickTask-Test',
+      body: 'Push-Zustellung für dieses Gerät funktioniert.',
+      tag: `quicktask-push-test-${auth.hash.slice(0, 12)}`,
+      silent: false
+    },
+    env
+  );
+  if (response.status === 404 || response.status === 410) {
+    await env.QUICKTASK_KV.delete(`push_device:${auth.hash}`);
+    return jsonResponse({ error: 'Push-Abonnement ist abgelaufen. Bitte Push erneut einrichten.' }, 410, request, env);
+  }
+  if (!response.ok) {
+    throw new Error(`Push-Dienst antwortete mit HTTP ${response.status}`);
+  }
+
+  logEvent('info', 'push_test_accepted', { status: response.status });
+  return jsonResponse({ accepted: true }, 200, request, env);
 }
 
 async function handlePushDeviceRemoval(request, env) {
@@ -1079,6 +1111,10 @@ async function dispatchDueReminders(env) {
           if (!response.ok) {
             throw new Error(`Push-Dienst antwortete mit HTTP ${response.status}`);
           }
+          logEvent('info', 'push_delivery_accepted', {
+            status: response.status,
+            scheduledCount: record.schedule.length
+          });
         } catch (error) {
           delete record.sentReminders[reminder.key];
           record.schedule.push(reminder);
@@ -1153,6 +1189,10 @@ export default {
 
       if (url.pathname === '/api/push/schedule' && request.method === 'POST') {
         return await handlePushScheduleUpdate(request, env);
+      }
+
+      if (url.pathname === '/api/push/test' && request.method === 'POST') {
+        return await handlePushTest(request, env);
       }
 
       if (url.pathname === '/api/push/device' && request.method === 'DELETE') {

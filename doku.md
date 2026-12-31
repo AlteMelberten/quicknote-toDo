@@ -103,6 +103,7 @@ Jeder Eintrag wird als JSON-Objekt mit folgenden Feldern verwaltet:
 - **Themes:** Unterstützt `light`, `dark` und `system` (folgt `prefers-color-scheme`). Der Theme-Button im Header wechselt zwischen hellem und dunklem Design und passt auch das `<meta name="theme-color">`-Tag dynamisch an.
 - **Erinnerungen:** Über das Zahnrad im Header lassen sich Pop-up-Erinnerungen zum Termin sowie 1 Stunde, 6 Stunden, 1 Tag oder eine eigene Zeitspanne vorher auswählen. Sie gelten für offene Einträge mit Datum und Uhrzeit. Der Glocken-Button steuert den akustischen Ping.
 - **Push bei geschlossener App:** Die Option „Auch bei geschlossener App (Push)“ plant Erinnerungen über den Cloudflare Worker. Dazu müssen Systembenachrichtigungen erlaubt und Push auf jedem Gerät einmal eingerichtet werden. Der Worker prüft den Erinnerungsplan im Minutenintervall; das Betriebssystem kann Pop-ups trotzdem durch seine Benachrichtigungs- oder Energiespareinstellungen unterdrücken.
+- **Push-Test:** Im Erinnerungsdialog lässt sich mit „Test-Push jetzt senden“ eine sofortige Web-Push-Nachricht an genau dieses Gerät senden. Der Status meldet, ob der Push-Dienst die Nachricht angenommen hat; die Annahme bestätigt noch nicht, dass Betriebssystem oder Browser das Pop-up sichtbar darstellen.
 - **Tastaturkürzel:**
   - **Beim App-Start:** Das Eingabefeld erhält automatisch den Fokus.
   - `/` oder `Alt + N` (außerhalb aktiver Eingabefelder): Fokussiert das Schnelleingabe-Feld.
@@ -177,7 +178,7 @@ Einmalige Einrichtung nach dem Checkout:
 2. Den Wert `VAPID_PUBLIC_KEY` aus der Ausgabe in `worker/wrangler.jsonc` bei `vars` eintragen. Der öffentliche Schlüssel darf dort stehen.
 3. Im Ordner `worker` `npx wrangler secret put VAPID_PRIVATE_JWK` ausführen und den vollständigen privaten JWK als Secret einfügen. Danach `npx wrangler secret put VAPID_SUBJECT` ausführen und eine erreichbare Kontaktadresse im Format `mailto:adresse@example.de` eintragen.
 4. Mit `npm run deploy` den Worker samt Cron-Trigger veröffentlichen.
-5. In QuickTask auf jedem Gerät in den Einstellungen „Auch bei geschlossener App (Push)“ aktivieren und bei Bedarf auf „Push-Verbindung einrichten“ klicken. Die Berechtigung und das Push-Abonnement sind je Browser/Gerät separat.
+5. In QuickTask auf jedem Gerät in den Einstellungen „Auch bei geschlossener App (Push)“ aktivieren und bei Bedarf auf „Push-Verbindung einrichten“ klicken. „Test-Push jetzt senden“ prüft den sofortigen Zustellweg. Die Berechtigung und das Push-Abonnement sind je Browser/Gerät separat.
 
 Für neue Termine oder Änderungen muss das Gerät online sein, damit sein Zeitplan zum Worker übertragen wird. Push-Zustellung und genauer Zeitpunkt hängen außerdem vom Push-Dienst und den Einstellungen des Betriebssystems ab. Der Cron-Trigger arbeitet im Minutenintervall; eine sekundengenaue Zustellung ist nicht zugesichert. Der Worker kann eine Änderung, die nur offline lokal gespeichert wurde, erst nach der nächsten Online-Synchronisierung berücksichtigen.
 

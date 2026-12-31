@@ -57,6 +57,7 @@ const dom = {
   notificationPermissionStatus: document.getElementById("notification-permission-status"),
   pushStatus: document.getElementById("push-status"),
   enableNotificationsBtn: document.getElementById("enable-notifications-btn"),
+  testPushBtn: document.getElementById("test-push-btn"),
   googleBtn: document.getElementById("google-status-btn"),
   googleDot: document.getElementById("google-status-dot"),
   googleLabel: document.getElementById("google-status-label"),
@@ -81,6 +82,8 @@ let reminderTimer = null;
 let reminderAudioContext = null;
 let pushReady = false;
 let pushSetupInFlight = false;
+let pushScheduleCount = null;
+let pushTestInFlight = false;
 let applicationServerKeyPromise = null;
 
 /* ============================================================================
@@ -224,9 +227,12 @@ function updateNotificationPermissionUI() {
   }
   dom.pushStatus.textContent = reminderSettings.pushEnabled
     ? pushReady
-      ? "Push ist auf diesem Gerät aktiv."
+      ? pushScheduleCount === null
+        ? "Push ist auf diesem Gerät aktiv."
+        : `Push aktiv · ${pushScheduleCount} Erinnerung${pushScheduleCount === 1 ? "" : "en"} beim Worker eingeplant.`
       : "Push ist ausgewählt, aber auf diesem Gerät noch nicht eingerichtet."
     : "Push bei geschlossener App ist deaktiviert.";
+  dom.testPushBtn.hidden = !pushReady || !reminderSettings.pushEnabled;
 }
 
 async function requestNotificationPermission() {
@@ -323,7 +329,7 @@ function buildPushReminderSchedule() {
 
 async function syncPushReminderSchedule() {
   const token = loadPushDeviceToken();
-  if (!token || !isSyncConfigured()) return;
+  if (!token || !isSyncConfigured()) return null;
   const response = await fetch(`${CONFIG.WORKER_URL}/api/push/schedule`, {
     method: "POST",
     headers: {
@@ -337,6 +343,10 @@ async function syncPushReminderSchedule() {
   if (!response.ok) {
     throw new Error(`Push-Zeitplan konnte nicht gespeichert werden (HTTP ${response.status})`);
   }
+  const result = await response.json();
+  pushScheduleCount = Number.isInteger(result.scheduled) ? result.scheduled : null;
+  updateNotificationPermissionUI();
+  return pushScheduleCount;
 }
 
 function syncPushScheduleInBackground() {
@@ -344,6 +354,7 @@ function syncPushScheduleInBackground() {
     console.warn("Push-Zeitplan konnte nicht synchronisiert werden:", error);
     if (reminderSettings.pushEnabled) {
       pushReady = false;
+      pushScheduleCount = null;
       updateNotificationPermissionUI();
       dom.pushStatus.textContent = "Push-Synchronisierung fehlgeschlagen. Verbindung bitte erneut einrichten.";
     }
@@ -386,16 +397,49 @@ async function setupPushDevice() {
     }
 
     pushReady = true;
-    updateNotificationPermissionUI();
     await syncPushReminderSchedule();
+    updateNotificationPermissionUI();
     showToast("Push-Erinnerungen auf diesem Gerät aktiviert");
   } catch (error) {
     pushReady = false;
+    pushScheduleCount = null;
     updateNotificationPermissionUI();
     dom.pushStatus.textContent = `Push konnte nicht eingerichtet werden: ${error.message}`;
     console.error("Push-Einrichtung fehlgeschlagen:", error);
   } finally {
     pushSetupInFlight = false;
+  }
+}
+
+async function sendPushTest() {
+  if (!pushReady || pushTestInFlight) return;
+  const token = loadPushDeviceToken();
+  if (!token) {
+    dom.pushStatus.textContent = "Kein Push-Gerätetoken gefunden. Push bitte erneut einrichten.";
+    return;
+  }
+
+  pushTestInFlight = true;
+  dom.testPushBtn.disabled = true;
+  dom.testPushBtn.textContent = "Test-Push wird gesendet …";
+  try {
+    const response = await fetch(`${CONFIG.WORKER_URL}/api/push/test`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}` },
+      cache: "no-store",
+    });
+    if (!response.ok) {
+      throw new Error(`Worker-Antwort HTTP ${response.status}`);
+    }
+    dom.pushStatus.textContent =
+      "Test-Push vom Push-Dienst angenommen. Prüfe jetzt die Benachrichtigungsleiste bzw. das Windows-Info-Center.";
+  } catch (error) {
+    dom.pushStatus.textContent = `Test-Push fehlgeschlagen: ${error.message}`;
+    console.error("Test-Push fehlgeschlagen:", error);
+  } finally {
+    pushTestInFlight = false;
+    dom.testPushBtn.disabled = false;
+    dom.testPushBtn.textContent = "Test-Push jetzt senden";
   }
 }
 
@@ -1281,6 +1325,7 @@ function bindEvents() {
     }
   });
   dom.enableNotificationsBtn.addEventListener("click", requestNotificationPermission);
+  dom.testPushBtn.addEventListener("click", sendPushTest);
   document.addEventListener("pointerdown", () => {
     if (reminderSettings.soundEnabled) unlockReminderAudio();
   }, { once: true });

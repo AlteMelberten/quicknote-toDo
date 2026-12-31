@@ -275,3 +275,19 @@ test('push devices can register, update a schedule and unregister without Google
   assert.equal(removal.status, 200);
   assert.equal(kv.values.has(`push_device:${tokenHash}`), false);
 });
+
+test('push test endpoint requires a registered device token', async () => {
+  const response = await worker.fetch(
+    new Request('https://worker.test/api/push/test', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${'a'.repeat(64)}` }
+    }),
+    {
+      QUICKTASK_KV: makeKv([]),
+      VAPID_PUBLIC_KEY: 'public-key',
+      VAPID_PRIVATE_JWK: '{"d":"private-key"}',
+      VAPID_SUBJECT: 'mailto:push@example.test'
+    }
+  );
+  assert.equal(response.status, 401);
+});
