@@ -6,8 +6,8 @@ export const CONFIG = {
   // URL des eigenen Cloudflare Workers (übernimmt Sync in KV & Google Calendar)
   WORKER_URL: 'https://quicktask-sync.quicktask-sync-worker.workers.dev',
 
-  // Hintergrund-Sync-Intervall (ms), während die App sichtbar und online ist
-  SYNC_INTERVAL_MS: 30000
+  // Read-only-Aktualisierung (ms), während die App sichtbar und online ist
+  SYNC_INTERVAL_MS: 60 * 60 * 1000
 };
 
 /**
