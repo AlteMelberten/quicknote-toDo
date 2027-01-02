@@ -142,6 +142,7 @@ function updateSoundToggle() {
 }
 
 function updateReminderSettingsFromDialog() {
+  const wasPushEnabled = reminderSettings.pushEnabled;
   const offsets = Array.from(dom.reminderOffsetInputs)
     .filter((input) => input.checked)
     .map((input) => Number(input.dataset.reminderOffset));
@@ -179,7 +180,9 @@ function updateReminderSettingsFromDialog() {
     }
   } else {
     pushReady = false;
-    syncPushScheduleInBackground();
+    if (wasPushEnabled) {
+      syncPushScheduleInBackground();
+    }
   }
 }
 
@@ -654,7 +657,9 @@ function persistAndSync() {
   saveLocalItems(items);
   saveTombstones(tombstones);
   scheduleSync();
-  syncPushScheduleInBackground();
+  if (reminderSettings.pushEnabled) {
+    syncPushScheduleInBackground();
+  }
 }
 
 function addItemFromInput(rawText) {
@@ -1303,7 +1308,9 @@ function bindEvents() {
     } else {
       showToast("Akustische Erinnerung deaktiviert");
     }
-    syncPushScheduleInBackground();
+    if (reminderSettings.pushEnabled) {
+      syncPushScheduleInBackground();
+    }
   });
 
   dom.settingsToggle.addEventListener("click", () => {
@@ -1434,7 +1441,7 @@ function init() {
     onSyncComplete: (mergedItems, meta = {}) => {
       items = mergedItems;
       renderList();
-      if (meta.itemsChanged) {
+      if (meta.itemsChanged && reminderSettings.pushEnabled) {
         syncPushScheduleInBackground();
       }
       if (meta.googleNeedsReconnect) {

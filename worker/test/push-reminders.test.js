@@ -279,7 +279,26 @@ test('push devices can register, update a schedule and unregister without Google
   );
   assert.equal(registration.status, 200);
   assert.ok(kv.values.has(`push_device:${tokenHash}`));
+  assert.equal(kv.putCount, 1);
 
+  const repeatedRegistration = await worker.fetch(
+    new Request('https://worker.test/api/push/device', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token, subscription })
+    }),
+    env
+  );
+  assert.equal(repeatedRegistration.status, 200);
+  assert.equal(kv.putCount, 1);
+
+  const scheduledReminders = [{
+    key: 'task-1|2026-12-31|12:00|0',
+    title: 'Erinnerung: Testtermin',
+    body: 'Jetzt fällig',
+    triggerAt: Date.now() + 60000,
+    silent: true
+  }];
   const schedule = await worker.fetch(
     new Request('https://worker.test/api/push/schedule', {
       method: 'POST',
@@ -288,19 +307,28 @@ test('push devices can register, update a schedule and unregister without Google
         'Content-Type': 'application/json'
       },
       body: JSON.stringify({
-        schedule: [{
-          key: 'task-1|2026-12-31|12:00|0',
-          title: 'Erinnerung: Testtermin',
-          body: 'Jetzt fällig',
-          triggerAt: Date.now() + 60000,
-          silent: true
-        }]
+        schedule: scheduledReminders
       })
     }),
     env
   );
   assert.equal(schedule.status, 200);
   assert.equal(kv.values.get(`push_device:${tokenHash}`).schedule.length, 1);
+  assert.equal(kv.putCount, 2);
+
+  const repeatedSchedule = await worker.fetch(
+    new Request('https://worker.test/api/push/schedule', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ schedule: scheduledReminders })
+    }),
+    env
+  );
+  assert.equal(repeatedSchedule.status, 200);
+  assert.equal(kv.putCount, 2);
 
   const removal = await worker.fetch(
     new Request('https://worker.test/api/push/device', {

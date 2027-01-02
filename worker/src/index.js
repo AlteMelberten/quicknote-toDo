@@ -846,16 +846,24 @@ async function handleSync(request, env) {
     timeZone
   );
 
-  const updatedAt = new Date().toISOString();
-  await env.QUICKTASK_KV.put(
-    KV_KEYS.TASKS_DATA,
-    JSON.stringify({
-      version: 2,
-      updatedAt,
-      items: calResult.items,
-      tombstones: merged.tombstones
-    })
-  );
+  const remoteItems = remoteData.items || [];
+  const remoteTombstones = remoteData.tombstones || {};
+  const hasChanges =
+    JSON.stringify(calResult.items) !== JSON.stringify(remoteItems) ||
+    JSON.stringify(merged.tombstones) !== JSON.stringify(remoteTombstones);
+  const updatedAt = hasChanges ? new Date().toISOString() : remoteData.updatedAt || null;
+
+  if (hasChanges) {
+    await env.QUICKTASK_KV.put(
+      KV_KEYS.TASKS_DATA,
+      JSON.stringify({
+        version: 2,
+        updatedAt,
+        items: calResult.items,
+        tombstones: merged.tombstones
+      })
+    );
+  }
 
   return jsonResponse(
     {
@@ -934,22 +942,36 @@ async function handlePushDeviceRegistration(request, env) {
   const hash = await sha256Hex(token);
   const key = `push_device:${hash}`;
   const existing = (await env.QUICKTASK_KV.get(key, { type: 'json' })) || {};
-  await env.QUICKTASK_KV.put(
-    key,
-    JSON.stringify({
-      ...existing,
-      subscription: {
-        endpoint: endpoint.href,
-        keys: {
-          p256dh: subscription.keys.p256dh,
-          auth: subscription.keys.auth
-        }
-      },
-      schedule: Array.isArray(existing.schedule) ? existing.schedule : [],
-      sentReminders: existing.sentReminders || {},
-      updatedAt: new Date().toISOString()
-    })
-  );
+  const nextSubscription = {
+    endpoint: endpoint.href,
+    keys: {
+      p256dh: subscription.keys.p256dh,
+      auth: subscription.keys.auth
+    }
+  };
+  const existingKeys = existing.subscription?.keys || {};
+  const sameSubscription =
+    existing.subscription?.endpoint === nextSubscription.endpoint &&
+    existingKeys.p256dh === nextSubscription.keys.p256dh &&
+    existingKeys.auth === nextSubscription.keys.auth;
+  const hasPushState =
+    Array.isArray(existing.schedule) &&
+    existing.sentReminders &&
+    typeof existing.sentReminders === 'object' &&
+    !Array.isArray(existing.sentReminders);
+
+  if (!sameSubscription || !hasPushState) {
+    await env.QUICKTASK_KV.put(
+      key,
+      JSON.stringify({
+        ...existing,
+        subscription: nextSubscription,
+        schedule: Array.isArray(existing.schedule) ? existing.schedule : [],
+        sentReminders: hasPushState ? existing.sentReminders : {},
+        updatedAt: new Date().toISOString()
+      })
+    );
+  }
   return jsonResponse({ registered: true }, 200, request, env);
 }
 
@@ -999,15 +1021,24 @@ async function handlePushScheduleUpdate(request, env) {
   const sentReminders = Object.fromEntries(
     Object.entries(auth.record.sentReminders || {}).filter(([, timestamp]) => timestamp > cutoff)
   );
-  await env.QUICKTASK_KV.put(
-    `push_device:${auth.hash}`,
-    JSON.stringify({
-      ...auth.record,
-      schedule: Array.from(scheduleByKey.values()),
-      sentReminders,
-      updatedAt: new Date().toISOString()
-    })
-  );
+  const schedule = Array.from(scheduleByKey.values()).sort((a, b) => a.key.localeCompare(b.key));
+  const existingSchedule = Array.isArray(auth.record.schedule) ? auth.record.schedule : [];
+  const existingSentReminders = auth.record.sentReminders || {};
+  const scheduleChanged = JSON.stringify(existingSchedule) !== JSON.stringify(schedule);
+  const sentRemindersChanged =
+    JSON.stringify(existingSentReminders) !== JSON.stringify(sentReminders);
+
+  if (scheduleChanged || sentRemindersChanged) {
+    await env.QUICKTASK_KV.put(
+      `push_device:${auth.hash}`,
+      JSON.stringify({
+        ...auth.record,
+        schedule,
+        sentReminders,
+        updatedAt: new Date().toISOString()
+      })
+    );
+  }
   logEvent('info', 'push_schedule_updated', { scheduledCount: scheduleByKey.size });
   return jsonResponse({ scheduled: scheduleByKey.size }, 200, request, env);
 }

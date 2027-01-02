@@ -42,6 +42,7 @@ test('calendar sync can be disabled and enabled without recreating opted-out eve
     ],
     ['calendar_state_v1', { 'task-1': { eventId: 'event-1', sig: 'old-signature' } }]
   ]);
+  let putCount = 0;
   const kv = {
     async get(key, options = {}) {
       const value = kvData.get(key);
@@ -49,6 +50,7 @@ test('calendar sync can be disabled and enabled without recreating opted-out eve
       return options.type === 'json' ? value : JSON.stringify(value);
     },
     async put(key, value) {
+      putCount += 1;
       kvData.set(key, typeof value === 'string' ? JSON.parse(value) : value);
     },
     async delete(key) {
@@ -144,6 +146,11 @@ test('calendar sync can be disabled and enabled without recreating opted-out eve
       withLegacyItem.items.find((item) => item.id === 'legacy-task').calendarEventId,
       'event-3'
     );
+
+    const writesBeforeNoopSync = putCount;
+    const repeated = await sync(withLegacyItem.items);
+    assert.equal(putCount, writesBeforeNoopSync);
+    assert.equal(repeated.updatedAt, withLegacyItem.updatedAt);
   } finally {
     globalThis.fetch = originalFetch;
   }

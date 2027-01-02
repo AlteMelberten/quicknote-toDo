@@ -166,7 +166,7 @@ QuickTask funktioniert vollständig ohne Google-Konto. Ist in `js/config.js` ein
 
 #### Cloudflare-Worker-Sync
 
-Beim Start und nach lokalen Änderungen verwendet die App `POST /api/sync`. Solange sie sichtbar und online ist, fragt sie stündlich sowie bei manueller Aktualisierung mit einem schreibgeschützten `GET /api/sync` nach Änderungen anderer Geräte. Ein bloßer Abruf schreibt keine möglicherweise veraltete KV-Kopie zurück.
+Beim Start und nach lokalen Änderungen verwendet die App `POST /api/sync`. Solange sie sichtbar und online ist, fragt sie stündlich sowie bei manueller Aktualisierung mit einem schreibgeschützten `GET /api/sync` nach Änderungen anderer Geräte. Ein bloßer Abruf schreibt keine möglicherweise veraltete KV-Kopie zurück; identische Sync-Daten und unveränderte Push-Zeitpläne werden ebenfalls nicht erneut in KV geschrieben.
 
 #### Web Push für geschlossene Apps
 
