@@ -3,9 +3,9 @@
  *
  * Speichert alle Aufgaben und Kurznotizen sofort lokal in localStorage.
  * Ist ein Gerät einmal über den Cloudflare Worker verbunden, bleibt das
- * Geräte-Token persistent gespeichert und synchronisiert beim Start, bei
- * Änderungen, beim Zurückkehren in die App sowie periodisch im Hintergrund
- * automatisch mit Cloudflare KV und Google Calendar.
+ * Geräte-Token persistent gespeichert und synchronisiert beim Start und bei
+ * Änderungen mit Cloudflare KV und Google Calendar. Solange die App geöffnet
+ * ist, fragt sie Änderungen anderer Geräte stündlich schreibgeschützt ab.
  */
 
 import { CONFIG, isSyncConfigured } from './config.js';
@@ -29,7 +29,7 @@ let syncCompleteListener = null;
 let syncTimer = null;
 let pollTimer = null;
 let inFlightSync = null;
-let pendingResync = false;
+let pendingUpload = false;
 let lastSyncSuccessAt = 0;
 let listenersBound = false;
 
@@ -320,7 +320,7 @@ export async function syncWithWorker({ silent = false, upload = true } = {}) {
   }
 
   if (inFlightSync) {
-    pendingResync = true;
+    if (upload) pendingUpload = true;
     return inFlightSync;
   }
 
@@ -387,6 +387,7 @@ export async function syncWithWorker({ silent = false, upload = true } = {}) {
 
       if (typeof syncCompleteListener === 'function') {
         syncCompleteListener(merged.items, {
+          itemsChanged: JSON.stringify(latestLocalItems) !== JSON.stringify(merged.items),
           googleNeedsReconnect: Boolean(data.googleNeedsReconnect)
         });
       }
@@ -398,8 +399,8 @@ export async function syncWithWorker({ silent = false, upload = true } = {}) {
       return null;
     } finally {
       inFlightSync = null;
-      if (pendingResync) {
-        pendingResync = false;
+      if (pendingUpload) {
+        pendingUpload = false;
         scheduleSync();
       }
     }
@@ -421,20 +422,20 @@ function bindSyncLifecycleEvents() {
   if (listenersBound) return;
   listenersBound = true;
 
-  const maybeForegroundSync = () => {
+  const maybeForegroundRefresh = () => {
     if (!isWorkerConnected() || !navigator.onLine) return;
-    if (Date.now() - lastSyncSuccessAt > 4000) {
+    if (Date.now() - lastSyncSuccessAt >= CONFIG.SYNC_INTERVAL_MS) {
       syncWithWorker({ silent: true, upload: false });
     }
   };
 
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
-      maybeForegroundSync();
+      maybeForegroundRefresh();
     }
   });
 
-  window.addEventListener('focus', maybeForegroundSync);
+  window.addEventListener('focus', maybeForegroundRefresh);
 
   window.addEventListener('online', () => {
     if (isWorkerConnected()) {
@@ -450,10 +451,15 @@ function bindSyncLifecycleEvents() {
 
   clearInterval(pollTimer);
   pollTimer = setInterval(() => {
-    if (document.visibilityState === 'visible' && navigator.onLine && isWorkerConnected()) {
+    if (
+      document.visibilityState === 'visible' &&
+      navigator.onLine &&
+      isWorkerConnected() &&
+      Date.now() - lastSyncSuccessAt >= CONFIG.SYNC_INTERVAL_MS
+    ) {
       syncWithWorker({ silent: true, upload: false });
     }
-  }, CONFIG.SYNC_INTERVAL_MS || 30000);
+  }, CONFIG.SYNC_INTERVAL_MS);
 }
 
 export function initAuth(handlers = {}) {

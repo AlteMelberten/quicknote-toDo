@@ -61,6 +61,7 @@ const dom = {
   googleBtn: document.getElementById("google-status-btn"),
   googleDot: document.getElementById("google-status-dot"),
   googleLabel: document.getElementById("google-status-label"),
+  refreshSyncBtn: document.getElementById("refresh-sync-btn"),
   setupDialog: document.getElementById("setup-dialog"),
   closeDialogBtn: document.getElementById("close-dialog-btn"),
   syncNowBtn: document.getElementById("sync-now-btn"),
@@ -1285,6 +1286,13 @@ function bindEvents() {
   dom.clearCompletedBtn.addEventListener("click", clearCompletedItems);
   dom.themeToggle.addEventListener("click", toggleTheme);
   dom.googleBtn.addEventListener("click", handleStatusButtonClick);
+  dom.refreshSyncBtn.addEventListener("click", () => {
+    if (!isWorkerConnected()) {
+      showToast("Gerät ist nicht mit der Synchronisierung verbunden");
+      return;
+    }
+    syncWithWorker({ silent: false, upload: false });
+  });
   dom.soundToggle.addEventListener("click", () => {
     reminderSettings.soundEnabled = !reminderSettings.soundEnabled;
     saveReminderSettings(reminderSettings);
@@ -1426,7 +1434,9 @@ function init() {
     onSyncComplete: (mergedItems, meta = {}) => {
       items = mergedItems;
       renderList();
-      syncPushScheduleInBackground();
+      if (meta.itemsChanged) {
+        syncPushScheduleInBackground();
+      }
       if (meta.googleNeedsReconnect) {
         showToast(
           "Google-Kalender-Token abgelaufen — oben „Kalender erneuern“ klicken",

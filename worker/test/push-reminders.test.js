@@ -12,12 +12,17 @@ function base64Url(bytes) {
 
 function makeKv(initialValues) {
   const values = new Map(initialValues);
+  let putCount = 0;
   return {
     values,
+    get putCount() {
+      return putCount;
+    },
     async get(key) {
       return values.get(key) || null;
     },
     async put(key, value) {
+      putCount += 1;
       values.set(key, JSON.parse(value));
     },
     async delete(key) {
@@ -204,6 +209,38 @@ test('scheduled push encrypts a due reminder and marks it as sent', async () => 
   assert.equal(sentDevice.schedule.length, 0);
   assert.equal(typeof sentDevice.sentReminders[schedule.key], 'number');
   assert.equal(kv.values.has('push_device:expired-device'), false);
+  assert.equal(kv.putCount, 2);
+});
+
+test('scheduled push does not rewrite an unchanged future schedule', async () => {
+  const schedule = {
+    key: 'task-1|2026-12-31|12:00|0',
+    title: 'Erinnerung: Testtermin',
+    body: 'Jetzt fällig',
+    triggerAt: Date.now() + 60000,
+    silent: true
+  };
+  const kv = makeKv([
+    [
+      'push_device:test-device',
+      {
+        subscription: { endpoint: 'https://fcm.googleapis.com/fcm/send/abc' },
+        schedule: [schedule],
+        sentReminders: {}
+      }
+    ]
+  ]);
+  const env = {
+    QUICKTASK_KV: kv,
+    VAPID_PUBLIC_KEY: 'public-key',
+    VAPID_PRIVATE_JWK: '{"d":"private-key"}',
+    VAPID_SUBJECT: 'mailto:push@example.test'
+  };
+
+  await worker.scheduled({}, env);
+
+  assert.equal(kv.putCount, 0);
+  assert.deepEqual(kv.values.get('push_device:test-device').schedule, [schedule]);
 });
 
 test('push public-key endpoint reports missing VAPID setup', async () => {

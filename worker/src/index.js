@@ -1069,6 +1069,7 @@ async function dispatchDueReminders(env) {
       let record = await env.QUICKTASK_KV.get(key, { type: 'json' });
       if (!record?.subscription || !Array.isArray(record.schedule)) continue;
 
+      let persistedRecord = JSON.stringify(record);
       const retainedSent = Object.fromEntries(
         Object.entries(record.sentReminders || {}).filter(
           ([, timestamp]) => timestamp > now - 30 * 86400000
@@ -1076,6 +1077,7 @@ async function dispatchDueReminders(env) {
       );
       record = { ...record, sentReminders: retainedSent };
       let removeDevice = false;
+      let recordChanged = JSON.stringify(record) !== persistedRecord;
 
       for (const reminder of [...record.schedule]) {
         if (reminder.triggerAt > now) continue;
@@ -1084,6 +1086,7 @@ async function dispatchDueReminders(env) {
           record.sentReminders[reminder.key]
         ) {
           record.schedule = record.schedule.filter((entry) => entry.key !== reminder.key);
+          recordChanged = true;
           continue;
         }
 
@@ -1091,6 +1094,8 @@ async function dispatchDueReminders(env) {
         record.sentReminders[reminder.key] = now;
         record.updatedAt = new Date().toISOString();
         await env.QUICKTASK_KV.put(key, JSON.stringify(record));
+        persistedRecord = JSON.stringify(record);
+        recordChanged = false;
 
         try {
           const response = await sendWebPush(
@@ -1120,6 +1125,8 @@ async function dispatchDueReminders(env) {
           record.schedule.push(reminder);
           record.updatedAt = new Date().toISOString();
           await env.QUICKTASK_KV.put(key, JSON.stringify(record));
+          persistedRecord = JSON.stringify(record);
+          recordChanged = false;
           logEvent('error', 'push_delivery_failed', {
             status: error?.status || null,
             message: error?.message || String(error)
@@ -1128,7 +1135,8 @@ async function dispatchDueReminders(env) {
         }
       }
 
-      if (!removeDevice) {
+      if (!removeDevice && recordChanged) {
+        record.updatedAt = new Date().toISOString();
         await env.QUICKTASK_KV.put(key, JSON.stringify(record));
       }
     }

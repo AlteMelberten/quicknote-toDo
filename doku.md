@@ -166,11 +166,11 @@ QuickTask funktioniert vollständig ohne Google-Konto. Ist in `js/config.js` ein
 
 #### Cloudflare-Worker-Sync
 
-Regelmäßige Hintergrund- und Fokus-Aktualisierungen verwenden einen schreibgeschützten `GET /api/sync`. Änderungen und manuell ausgelöste Uploads verwenden weiterhin `POST /api/sync`. Dadurch schreibt ein Gerät beim bloßen Abruf keine möglicherweise veraltete KV-Kopie zurück.
+Beim Start und nach lokalen Änderungen verwendet die App `POST /api/sync`. Solange sie sichtbar und online ist, fragt sie stündlich sowie bei manueller Aktualisierung mit einem schreibgeschützten `GET /api/sync` nach Änderungen anderer Geräte. Ein bloßer Abruf schreibt keine möglicherweise veraltete KV-Kopie zurück.
 
 #### Web Push für geschlossene Apps
 
-Der Worker verwaltet Push-Abonnements und Erinnerungspläne getrennt von Google OAuth. Eine Cron-Ausführung prüft sie jede Minute und sendet verschlüsselte Web-Push-Nachrichten. Die Geräte-Tokens werden gehasht in KV gespeichert; der private VAPID-Schlüssel bleibt ein Cloudflare Worker Secret. Der Worker verarbeitet Push-Endpunkte der Browseranbieter Google, Mozilla, Apple und Microsoft. Für Push werden Titel und Termintext bis zur Erinnerung in der privaten Cloudflare-KV gespeichert.
+Der Worker verwaltet Push-Abonnements und Erinnerungspläne getrennt von Google OAuth. Eine Cron-Ausführung prüft sie jede Minute und sendet verschlüsselte Web-Push-Nachrichten; KV wird dabei nur bei Änderungen am Erinnerungszustand beschrieben. Die Geräte-Tokens werden gehasht in KV gespeichert; der private VAPID-Schlüssel bleibt ein Cloudflare Worker Secret. Der Worker verarbeitet Push-Endpunkte der Browseranbieter Google, Mozilla, Apple und Microsoft. Für Push werden Titel und Termintext bis zur Erinnerung in der privaten Cloudflare-KV gespeichert.
 
 Einmalige Einrichtung nach dem Checkout:
 
